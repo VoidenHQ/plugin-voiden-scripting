@@ -3,7 +3,7 @@
  */
 
 import { parseCookies } from "@voiden/sdk/shared";
-import type { VdRequest, VdResponse } from "./types";
+import type { VdRequest, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from "./types";
 
 type KeyValueItem = { key: string; value: string; enabled?: boolean };
 
@@ -290,4 +290,63 @@ export function buildEnvApi(): { get: (key: string) => Promise<any> } {
       }
     },
   };
+}
+
+/**
+ * Create a `voiden.sendRequest` function backed by the main-process plugin IPC handler
+ * (for direct/in-process/Web Worker fallbacks inside the Electron renderer).
+ *
+ * @param options Optional request file scoping and live variables reference.
+ * @returns `sendRequest` helper compatible with `VdApi['sendRequest']`.
+ * @example
+ * const sendRequest = buildSendRequestApi({ requestFilePath });
+ * const res = await sendRequest('https://api.example.com/health');
+ */
+export function buildSendRequestApi(options?: {
+  requestFilePath?: string;
+  getVariables?: () => Record<string, any>;
+}): (req: string | VdSendRequestOptions, cb?: VdSendRequestCallback) => Promise<VdResponse> {
+  const sendWithVars = async (
+    req: string | VdSendRequestOptions,
+    variablesOverride?: Record<string, any>,
+  ): Promise<VdResponse> => {
+    const ipcInvoke = (typeof window !== 'undefined' ? (window as any) : undefined)?.electron?.ipc?.invoke;
+    if (!ipcInvoke) {
+      throw new Error('voiden.sendRequest() is not available in this execution environment.');
+    }
+    const baseVars = options?.getVariables?.();
+    const variables = variablesOverride
+      ? { ...(baseVars || {}), ...variablesOverride }
+      : baseVars;
+    const rpcResult = await ipcInvoke('ext:voiden-scripting:script:sendRequest', {
+      request: req,
+      requestFilePath: options?.requestFilePath,
+      variables,
+    });
+    if (!rpcResult || rpcResult.ok === false) {
+      throw new Error(rpcResult?.error || 'Request failed');
+    }
+    return rpcResult.response as VdResponse;
+  };
+
+  const fn = (req: string | VdSendRequestOptions, cb?: VdSendRequestCallback): Promise<VdResponse> => {
+    if (typeof cb === 'function') {
+      return sendWithVars(req).then(
+        async (res) => {
+          await cb(null, res);
+          return res;
+        },
+        async (err: any) => {
+          const errorObj = err instanceof Error ? err : new Error(String(err || 'Request failed'));
+          await cb(errorObj, undefined);
+          return undefined as unknown as VdResponse;
+        },
+      );
+    }
+
+    return sendWithVars(req);
+  };
+
+  (fn as any).__sendWithVars = sendWithVars;
+  return fn;
 }

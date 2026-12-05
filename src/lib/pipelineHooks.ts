@@ -8,13 +8,35 @@
  */
 
 import { executeScript } from './scriptEngine.js';
-import { buildVdRequest, buildVdResponse, applyVdRequestToState, applyVdResponseToState, buildVariablesApi, buildEnvApi } from './vdApi.js';
+import { buildVdRequest, buildVdResponse, applyVdRequestToState, applyVdResponseToState, buildVariablesApi, buildEnvApi, buildSendRequestApi } from './vdApi.js';
 import { validatePythonScript, validateScript } from './validateScript.js';
 import { scriptLogStore } from './logStore.js';
 import type { VdApi, ScriptLanguage } from './types.js';
 
 /** Module-level cache of the editor document captured during pre-processing. */
 let cachedEditorDocument: any = null;
+/** Module-level cache of the active .void file path captured during pre-processing. */
+let cachedRequestFilePath: string | undefined = undefined;
+
+async function resolveActiveRequestFilePath(requestState?: any): Promise<string | undefined> {
+  const fromMetadata = requestState?.metadata?.requestFilePath;
+  if (typeof fromMetadata === 'string' && fromMetadata.trim()) {
+    return fromMetadata;
+  }
+
+  try {
+    // @ts-ignore - Path resolved at runtime in app context
+    const { requestOrchestrator } = await import(/* @vite-ignore */ '@/core/request-engine/requestOrchestrator');
+    const fromOrchestrator = (requestOrchestrator as any)?.currentRequestOptions?.filePath;
+    if (typeof fromOrchestrator === 'string' && fromOrchestrator.trim()) {
+      return fromOrchestrator;
+    }
+  } catch {
+    // Running outside Vite/app renderer
+  }
+
+  return cachedRequestFilePath;
+}
 
 /**
  * Extract script body and language from editor document for a given node type.
@@ -134,6 +156,14 @@ export async function preProcessingScriptHook(context: any): Promise<void> {
     context.requestState.metadata = {};
   }
 
+  const filePath = await resolveActiveRequestFilePath(context.requestState);
+  if (filePath) {
+    cachedRequestFilePath = filePath;
+    if (!context.requestState.metadata.requestFilePath) {
+      context.requestState.metadata.requestFilePath = filePath;
+    }
+  }
+
   // Don't overwrite if another extension already captured the document
   if (context.requestState.metadata.editorDocument) {
     cachedEditorDocument = context.requestState.metadata.editorDocument;
@@ -192,6 +222,7 @@ export async function preSendScriptHook(context: any): Promise<void> {
   const vdRequestBeforeScript = JSON.parse(JSON.stringify(vdRequest));
   const activeEnvKey = await (window as any).electron?.variables?.getActiveEnvKey?.();
   console.log('[preSendScriptHook] activeEnvKey:', activeEnvKey);
+  const requestFilePath = await resolveActiveRequestFilePath(requestState);
   const variablesApi = buildVariablesApi(activeEnvKey);
   const envApi = buildEnvApi();
 
@@ -202,9 +233,10 @@ export async function preSendScriptHook(context: any): Promise<void> {
     variables: variablesApi,
     log: () => {},
     cancel: () => {},
+    sendRequest: buildSendRequestApi({ requestFilePath }),
   };
 
-  const result = await executeScript(scriptBody, vdApi, language);
+  const result = await executeScript(scriptBody, vdApi, language, { requestFilePath });
 
   // Apply request modifications back to pipeline state
   if (
@@ -295,6 +327,7 @@ export async function postProcessScriptHook(context: any): Promise<void> {
   const vdResponseBeforeScript = JSON.parse(JSON.stringify(vdResponse));
   const activeEnvKey = await (window as any).electron?.variables?.getActiveEnvKey?.();
   console.log('[postProcessScriptHook] activeEnvKey:', activeEnvKey);
+  const requestFilePath = await resolveActiveRequestFilePath(requestState);
   const variablesApi = buildVariablesApi(activeEnvKey);
   const envApi = buildEnvApi();
 
@@ -305,9 +338,10 @@ export async function postProcessScriptHook(context: any): Promise<void> {
     variables: variablesApi,
     log: () => {},
     cancel: () => {},
+    sendRequest: buildSendRequestApi({ requestFilePath }),
   };
 
-  const result = await executeScript(scriptBody, vdApi, language);
+  const result = await executeScript(scriptBody, vdApi, language, { requestFilePath });
 
   // Apply response modifications back to pipeline state
   if (
@@ -349,4 +383,5 @@ export async function postProcessScriptHook(context: any): Promise<void> {
 
   // Clear cached document after post-processing
   cachedEditorDocument = null;
+  cachedRequestFilePath = undefined;
 }

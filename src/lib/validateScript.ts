@@ -20,6 +20,7 @@ const SUPPORTED_VD_CALLS = new Set([
   'voiden.request.headers.push',
   'voiden.request.queryParams.push',
   'voiden.request.pathParams.push',
+  'voiden.sendRequest',
   'voiden.log',
   'voiden.assert',
   'voiden.cancel',
@@ -285,6 +286,19 @@ function lintVdCallArguments(
           message: `Unknown assert operator '${strMatch[2]}'. This assertion will fail at runtime.`,
         });
       }
+    }
+    return errors;
+  }
+
+  if (method === 'voiden.sendRequest') {
+    if (argCount < 1 || argCount > 2) {
+      errors.push({
+        line,
+        column,
+        severity: 'warning',
+        method,
+        message: "voiden.sendRequest expects 1 or 2 arguments: request (URL or options object), callback?.",
+      });
     }
     return errors;
   }
@@ -776,7 +790,7 @@ export function validateScript(scriptBody: string): ScriptValidationError[] {
           column: call.column,
           method: call.method,
           severity: 'warning',
-          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.request.headers/queryParams/pathParams.push, voiden.log, voiden.assert, voiden.cancel.`,
+          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.request.headers/queryParams/pathParams.push, voiden.sendRequest, voiden.log, voiden.assert, voiden.cancel.`,
         });
         continue;
       }
@@ -922,13 +936,24 @@ export function validatePythonScript(scriptBody: string): ScriptValidationError[
     // but that's invisible plumbing a user should never type themselves, so
     // the linter must not recognize or suggest `assert_`.
     for (const call of findVdCallsWithArgs(cleaned)) {
+      if (call.method === 'voiden.sendRequest') {
+        errors.push({
+          line: i + 1,
+          column: call.column,
+          method: call.method,
+          severity: 'warning',
+          message: "voiden.sendRequest() is currently only supported in JavaScript scripts.",
+        });
+        continue;
+      }
+
       if (!SUPPORTED_VD_CALLS.has(call.method)) {
         errors.push({
           line: i + 1,
           column: call.column,
           method: call.method,
           severity: 'warning',
-          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.request.headers/queryParams/pathParams.push, voiden.log, voiden.assert, voiden.cancel.`,
+          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.request.headers/queryParams/pathParams.push, voiden.sendRequest, voiden.log, voiden.assert, voiden.cancel.`,
         });
         continue;
       }

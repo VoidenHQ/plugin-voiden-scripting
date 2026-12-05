@@ -13,17 +13,38 @@
  */
 
 import { spawn, execFile } from 'child_process'
+import crypto from 'crypto'
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, constants as fsConstants } from 'fs'
 import { access } from 'fs/promises'
+import http from 'http'
+import type { AddressInfo } from 'net'
 import { join, delimiter } from 'path'
 import { tmpdir, homedir } from 'os'
 import { workerSource, nodeHostWrapperSource, pythonWrapperSource, buildBashScript } from './scriptEngine.js'
 import { writeWrapperFile } from './wrapperFile.js'
-import type { ScriptExecutionResult, ScriptLog } from './types.js'
+import type { ScriptExecutionResult, ScriptLog, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types.js'
 
 export type HeadlessScriptLanguage = 'javascript' | 'python' | 'shell'
 
+/**
+ * Function supplied by `@voiden/runner` to execute a sub-request from a headless script.
+ */
+export type HeadlessSendRequestFn = (
+  input: string | VdSendRequestOptions,
+  variablesOverlay?: Record<string, any>,
+  signal?: AbortSignal,
+) => Promise<VdResponse>
+
+/** Optional timeout overrides for headless script execution. */
+export interface HeadlessScriptOptions {
+  /** Override base script timeout in milliseconds (defaults to `10000`). */
+  timeoutMs?: number
+  /** Override maximum cap timeout in milliseconds (defaults to `600000`). */
+  maxTimeoutMs?: number
+}
+
 const TIMEOUT_MS = 10_000
+const MAX_TIMEOUT_MS = 600_000
 
 // ── PATH resolution ────────────────────────────────────────────────────────────
 //
@@ -134,13 +155,72 @@ export function loadHeadlessVariables(): Record<string, any> {
 
 // ── Subprocess helper ─────────────────────────────────────────────────────────
 
+function createPauseableTimeoutController(
+  scriptTimeoutMs: number,
+  maxTimeoutMs: number,
+  onTimeout: (reason: string) => void,
+) {
+  let active = true
+  let remainingMs = scriptTimeoutMs
+  let sliceStart = Date.now()
+  let inFlight = 0
+  let scriptTimer: ReturnType<typeof setTimeout> | undefined
+  let hardCapTimer: ReturnType<typeof setTimeout> | undefined
+
+  const clearAll = () => {
+    active = false
+    if (scriptTimer) { clearTimeout(scriptTimer); scriptTimer = undefined }
+    if (hardCapTimer) { clearTimeout(hardCapTimer); hardCapTimer = undefined }
+  }
+
+  const arm = () => {
+    if (!active || inFlight > 0) return
+    if (scriptTimer) clearTimeout(scriptTimer)
+    sliceStart = Date.now()
+    scriptTimer = setTimeout(() => {
+      if (!active) return
+      clearAll()
+      onTimeout(`Script execution timed out after ${scriptTimeoutMs}ms`)
+    }, remainingMs)
+  }
+
+  const pause = () => {
+    if (!active) return
+    if (inFlight === 0) {
+      if (scriptTimer) { clearTimeout(scriptTimer); scriptTimer = undefined }
+      remainingMs = Math.max(1, remainingMs - (Date.now() - sliceStart))
+    }
+    inFlight++
+  }
+
+  const resume = () => {
+    inFlight = Math.max(0, inFlight - 1)
+    if (active && inFlight === 0) arm()
+  }
+
+  hardCapTimer = setTimeout(() => {
+    if (!active) return
+    clearAll()
+    onTimeout(`Script execution exceeded maximum timeout of ${maxTimeoutMs}ms`)
+  }, maxTimeoutMs)
+
+  arm()
+  return { pause, resume, cleanup: clearAll }
+}
+
 function runSubprocess(
   command: string,
   args: string[],
   stdinData: string,
   searchPath?: string,
-): Promise<{ stdout: string; stderr: string; code: number | null }> {
-  return new Promise((resolve) => {
+  options?: { scriptTimeoutMs?: number; maxTimeoutMs?: number },
+): {
+  promise: Promise<{ stdout: string; stderr: string; code: number | null }>
+  pauseTimer: () => void
+  resumeTimer: () => void
+} {
+  let timerCtrl: ReturnType<typeof createPauseableTimeoutController> | undefined
+  const promise = new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
     const child = spawn(command, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: searchPath ? { ...process.env, PATH: searchPath } : process.env,
@@ -151,17 +231,20 @@ function runSubprocess(
     child.stdout.on('data', (d: Buffer) => { stdout += d.toString() })
     child.stderr.on('data', (d: Buffer) => { stderr += d.toString() })
 
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      settle({ stdout: '', stderr: `Timed out after ${TIMEOUT_MS}ms`, code: -1 })
-    }, TIMEOUT_MS)
+    const scriptTimeoutMs = options?.scriptTimeoutMs && options.scriptTimeoutMs > 0 ? options.scriptTimeoutMs : TIMEOUT_MS
+    const maxTimeoutMs = options?.maxTimeoutMs && options.maxTimeoutMs > 0 ? options.maxTimeoutMs : MAX_TIMEOUT_MS
 
     const settle = (result: { stdout: string; stderr: string; code: number | null }) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      timerCtrl?.cleanup()
       resolve(result)
     }
+
+    timerCtrl = createPauseableTimeoutController(scriptTimeoutMs, maxTimeoutMs, (reason) => {
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      settle({ stdout: '', stderr: reason, code: -1 })
+    })
 
     // Without this, a command that can't even be spawned (ENOENT — the
     // binary genuinely isn't reachable via the given PATH) never fires
@@ -177,6 +260,12 @@ function runSubprocess(
       child.stdin.end()
     } catch { /* child may have already failed to spawn — 'error' above handles it */ }
   })
+
+  return {
+    promise,
+    pauseTimer: () => timerCtrl?.pause(),
+    resumeTimer: () => timerCtrl?.resume(),
+  }
 }
 
 function parseSubprocessResult(
@@ -188,14 +277,15 @@ function parseSubprocessResult(
   try {
     const r = JSON.parse(raw)
     return {
-      success:          Boolean(r.success),
-      logs:             Array.isArray(r.logs) ? r.logs : [],
-      assertions:       Array.isArray(r.assertions) ? r.assertions : [],
-      cancelled:        Boolean(r.cancelled),
-      error:            r.error,
-      exitCode:         code ?? 0,
-      modifiedRequest:  r.modifiedRequest,
-      modifiedResponse: r.modifiedResponse,
+      success:           Boolean(r.success),
+      logs:              Array.isArray(r.logs) ? r.logs : [],
+      assertions:        Array.isArray(r.assertions) ? r.assertions : [],
+      cancelled:         Boolean(r.cancelled),
+      error:             r.error,
+      exitCode:          code ?? 0,
+      modifiedRequest:   r.modifiedRequest,
+      modifiedResponse:  r.modifiedResponse,
+      modifiedVariables: r.modifiedVariables,
     }
   } catch {
     const errMsg = stderr.trim() || `Script output could not be parsed: ${raw.slice(0, 300)}`
@@ -211,6 +301,8 @@ async function executeJs(
   response: any,
   envVars: Record<string, string>,
   variables: Record<string, any>,
+  sendRequestFn?: HeadlessSendRequestFn,
+  options?: HeadlessScriptOptions,
 ): Promise<ScriptExecutionResult> {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
@@ -219,6 +311,19 @@ async function executeJs(
   let cancelled = false
   const localVars = { ...variables }
   const modifiedVariables: Record<string, any> = {}
+  const pendingCallbacks = new Set<Promise<any>>()
+  const abortController = new AbortController()
+  const scriptTimeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TIMEOUT_MS
+  const maxTimeoutMs = options?.maxTimeoutMs && options.maxTimeoutMs > 0 ? options.maxTimeoutMs : MAX_TIMEOUT_MS
+
+  let rejectOnTimeout: ((err: Error) => void) | undefined
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    rejectOnTimeout = reject
+  })
+  const timerCtrl = createPauseableTimeoutController(scriptTimeoutMs, maxTimeoutMs, (reason) => {
+    abortController.abort()
+    rejectOnTimeout?.(new Error(reason))
+  })
 
   const normalizeOp = (op: string): string | null => {
     const map: Record<string, string> = {
@@ -289,18 +394,146 @@ async function executeJs(
       })
     },
     cancel: () => { cancelled = true },
+    sendRequest: (req: string | VdSendRequestOptions, cb?: VdSendRequestCallback): Promise<VdResponse> => {
+      if (!sendRequestFn) {
+        const missingErr = new Error('voiden.sendRequest() is not available in this headless runtime.')
+        if (typeof cb === 'function') {
+          const trackedErr = Promise.resolve(cb(missingErr, undefined)).then(() => undefined as unknown as VdResponse)
+          pendingCallbacks.add(trackedErr)
+          const cleanup = () => pendingCallbacks.delete(trackedErr)
+          trackedErr.then(cleanup, cleanup)
+          return trackedErr
+        }
+        return Promise.reject(missingErr)
+      }
+
+      timerCtrl.pause()
+      const overlay = { ...localVars }
+      let reqPromise: Promise<VdResponse>
+      try {
+        reqPromise = Promise.resolve(sendRequestFn(req, overlay, abortController.signal))
+      } catch (syncErr) {
+        reqPromise = Promise.reject(syncErr)
+      }
+
+      const settledPromise = reqPromise.finally(() => {
+        timerCtrl.resume()
+      })
+
+      if (typeof cb === 'function') {
+        const tracked = settledPromise.then(
+          async (res) => {
+            await cb(null, res)
+            return res
+          },
+          async (err: any) => {
+            const errorObj = err instanceof Error ? err : new Error(String(err || 'Request failed'))
+            await cb(errorObj, undefined)
+            return undefined as unknown as VdResponse
+          },
+        )
+        pendingCallbacks.add(tracked)
+        const cleanup = () => pendingCallbacks.delete(tracked)
+        tracked.then(cleanup, cleanup)
+        return tracked
+      }
+
+      return settledPromise
+    },
   }
 
   try {
     const fn = new AsyncFunction('voiden', 'vd', scriptBody)
-    await fn(voiden, voiden)
+    await Promise.race([
+      (async () => {
+        await fn(voiden, voiden)
+        while (pendingCallbacks.size > 0) {
+          await Promise.all(Array.from(pendingCallbacks))
+        }
+      })(),
+      timeoutPromise,
+    ])
     return { success: true, logs, assertions, cancelled, exitCode: 0, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables }
   } catch (err: any) {
     return { success: false, logs, assertions, error: String(err?.stack || err?.message || err), cancelled, exitCode: 1, modifiedVariables }
+  } finally {
+    timerCtrl.cleanup()
   }
 }
 
 // ── Node.js subprocess — worker_threads (same as Electron path) ──────────────
+
+async function startHeadlessRpcServer(params: {
+  sendRequest: HeadlessSendRequestFn
+  variables: Record<string, any>
+  signal: AbortSignal
+  onRequestStart: () => void
+  onRequestEnd: () => void
+}): Promise<{ url: string; token: string; close: () => Promise<void> }> {
+  const rpcToken = crypto.randomBytes(32).toString('hex')
+  const expectedAuth = Buffer.from(`Bearer ${rpcToken}`, 'utf8')
+
+  const server = http.createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/send-request') {
+      res.writeHead(404, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: 'Not found' }))
+      return
+    }
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+    const actual = Buffer.from(authHeader, 'utf8')
+    if (actual.length !== expectedAuth.length || !crypto.timingSafeEqual(actual, expectedAuth)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }))
+      return
+    }
+
+    let body: any
+    try {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
+      body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
+    } catch (err: any) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: err?.message || 'Invalid JSON' }))
+      return
+    }
+
+    params.onRequestStart()
+    try {
+      const inFlight = body?.inFlightVariables && typeof body.inFlightVariables === 'object'
+        ? body.inFlightVariables
+        : {}
+      const response = await params.sendRequest(body?.request, { ...params.variables, ...inFlight }, params.signal)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, response }))
+    } catch (err: any) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: err?.message || String(err || 'Request failed') }))
+    } finally {
+      params.onRequestEnd()
+    }
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+
+  const addr = server.address() as AddressInfo
+  return {
+    url: `http://127.0.0.1:${addr.port}/send-request`,
+    token: rpcToken,
+    close: async () => {
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
 
 async function executeNodeWorker(
   scriptBody: string,
@@ -308,7 +541,25 @@ async function executeNodeWorker(
   response: any,
   envVars: Record<string, string>,
   variables: Record<string, any>,
+  sendRequest?: HeadlessSendRequestFn,
+  options?: HeadlessScriptOptions,
 ): Promise<ScriptExecutionResult> {
+  const scriptTimeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TIMEOUT_MS
+  const maxTimeoutMs = options?.maxTimeoutMs && options.maxTimeoutMs > 0 ? options.maxTimeoutMs : MAX_TIMEOUT_MS
+  const rpcAbort = new AbortController()
+  let pauseFn: () => void = () => {}
+  let resumeFn: () => void = () => {}
+
+  const rpcServer = sendRequest
+    ? await startHeadlessRpcServer({
+        sendRequest,
+        variables,
+        signal: rpcAbort.signal,
+        onRequestStart: () => pauseFn(),
+        onRequestEnd: () => resumeFn(),
+      })
+    : undefined
+
   const payload = JSON.stringify({
     scriptBody,
     workerSource,          // the worker_threads source (nodeHostWrapperSource reads this)
@@ -316,13 +567,21 @@ async function executeNodeWorker(
     response: response ?? null,
     envVars,
     variables,
+    ...(rpcServer ? { rpcUrl: rpcServer.url, rpcToken: rpcServer.token } : {}),
+    scriptTimeoutMs,
+    maxTimeoutMs,
   })
   const searchPath = await getResolvedSearchPath()
   const wrapper = await writeWrapperFile(nodeHostWrapperSource, '.cjs')
   try {
-    const { stdout, stderr, code } = await runSubprocess('node', [wrapper.file], payload, searchPath)
+    const sub = runSubprocess('node', [wrapper.file], payload, searchPath, { scriptTimeoutMs, maxTimeoutMs })
+    pauseFn = sub.pauseTimer
+    resumeFn = sub.resumeTimer
+    const { stdout, stderr, code } = await sub.promise
     return parseSubprocessResult(stdout, stderr, code)
   } finally {
+    rpcAbort.abort()
+    await rpcServer?.close()
     await wrapper.cleanup()
   }
 }
@@ -354,7 +613,7 @@ async function executePython(
     variables,
   })
   const searchPath = await getResolvedSearchPath()
-  const { stdout, stderr, code } = await runSubprocess(python, ['-c', pythonWrapperSource], payload, searchPath)
+  const { stdout, stderr, code } = await runSubprocess(python, ['-c', pythonWrapperSource], payload, searchPath).promise
   return parseSubprocessResult(stdout, stderr, code)
 }
 
@@ -494,13 +753,18 @@ function readTsvResponse(file: string, original: any): any {
 /**
  * Execute a script headlessly — no IPC, no Electron, pure subprocess.
  *
- * @param scriptBody   The user script source
- * @param language     'javascript' | 'python' | 'shell'
- * @param request      VdRequest-shaped object (current pipeline request state)
- * @param response     VdResponse-shaped object (null for pre-request scripts)
- * @param envVars      Flat key→value env vars (from --env file)
- * @param variables    Runtime variables (from ~/.voiden/.process.env.json)
- * @param useWorker    For JS: spawn a node subprocess instead of in-process AsyncFunction
+ * @param scriptBody   The user script source.
+ * @param language     `'javascript' | 'python' | 'shell'`.
+ * @param request      `VdRequest`-shaped object (current pipeline request state).
+ * @param response     `VdResponse`-shaped object (`null` for pre-request scripts).
+ * @param envVars      Flat key-value env vars (from `--env` / profile).
+ * @param variables    Runtime variables (from `.process.env.json` and active CLI run).
+ * @param useWorker    For JS: spawn a `node` subprocess instead of in-process `AsyncFunction`.
+ * @param sendRequest  Optional CLI sub-request executor (`editor.__cliSendRequest`) backing `voiden.sendRequest()`.
+ * @param options      Optional timeout overrides for script execution.
+ * @returns Script execution outcome including logs, assertions, modified state, and variables.
+ * @example
+ * const result = await executeHeadlessScript(body, 'javascript', vdReq, null, cliEnv, vars, false, cliSendRequest)
  */
 export async function executeHeadlessScript(
   scriptBody: string,
@@ -510,9 +774,11 @@ export async function executeHeadlessScript(
   envVars: Record<string, string> = {},
   variables: Record<string, any> = {},
   useWorker = false,
+  sendRequest?: HeadlessSendRequestFn,
+  options?: HeadlessScriptOptions,
 ): Promise<ScriptExecutionResult> {
   if (language === 'python') return executePython(scriptBody, request, response, envVars, variables)
   if (language === 'shell')  return executeShell(scriptBody, request, response, envVars, variables)
-  if (useWorker)             return executeNodeWorker(scriptBody, request, response, envVars, variables)
-  return executeJs(scriptBody, request, response, envVars, variables)
+  if (useWorker)             return executeNodeWorker(scriptBody, request, response, envVars, variables, sendRequest, options)
+  return executeJs(scriptBody, request, response, envVars, variables, sendRequest, options)
 }

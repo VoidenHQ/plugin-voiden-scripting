@@ -10,7 +10,7 @@ async function loadTs(relPath) {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 }
 
-const { validateScript } = await loadTs("../src/lib/validateScript.ts");
+const { validateScript, validatePythonScript } = await loadTs("../src/lib/validateScript.ts");
 
 function lines(errors) {
   return errors.map((e) => e.line).sort((a, b) => a - b);
@@ -228,4 +228,46 @@ test("flags each offending await across multiple bad callbacks", () => {
     "});",
   ].join("\n");
   assert.deepEqual(lines(validateScript(body)), [2, 5]);
+});
+
+test("accepts valid voiden.sendRequest calls in Promise and callback styles", () => {
+  const body = [
+    "const res = await voiden.sendRequest('https://api.example.com/health');",
+    "const res2 = await voiden.sendRequest({ url: '{{BASE_URL}}/login', method: 'POST' });",
+    "voiden.sendRequest('https://api.example.com/ping', (err, r) => {",
+    "  if (!err) voiden.log(r.status);",
+    "});",
+    "voiden.sendRequest('https://api.example.com/async-cb', async (err, r) => {",
+    "  if (!err) await voiden.variables.set('OK', r.ok);",
+    "});",
+  ].join("\n");
+  assert.deepEqual(validateScript(body), []);
+});
+
+test("flags await inside non-async voiden.sendRequest callback", () => {
+  const body = [
+    "voiden.sendRequest('https://api.example.com/ping', (err, r) => {",
+    "  await voiden.variables.set('OK', r.ok);",
+    "});",
+  ].join("\n");
+  assert.deepEqual(lines(validateScript(body)), [2]);
+});
+
+test("warns on invalid voiden.sendRequest argument counts", () => {
+  const noArgs = validateScript("voiden.sendRequest();");
+  assert.equal(noArgs.length, 1);
+  assert.equal(noArgs[0].severity, "warning");
+  assert.match(noArgs[0].message, /1 or 2 arguments/);
+
+  const tooMany = validateScript("voiden.sendRequest('https://a.com', cb, 'extra');");
+  assert.equal(tooMany.length, 1);
+  assert.equal(tooMany[0].severity, "warning");
+  assert.match(tooMany[0].message, /1 or 2 arguments/);
+});
+
+test("warns when voiden.sendRequest is used in Python scripts", () => {
+  const warnings = validatePythonScript("voiden.sendRequest('https://api.example.com')");
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].severity, "warning");
+  assert.match(warnings[0].message, /only supported in JavaScript/i);
 });

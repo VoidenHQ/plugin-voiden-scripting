@@ -28,10 +28,11 @@ const VD_COMPLETIONS: VdCompletion[] = [
   // ── Top-level ──────────────────────────────────────────────
   { path: 'request',   type: 'keyword',  detail: 'object',   info: 'Request data (url, method, headers, body, queryParams, pathParams)', boost: 100 },
   { path: 'response',  type: 'keyword',  detail: 'object',   info: 'Response data (status, statusText, headers, body, time, size)', boost: 99, postOnly: true },
-  { path: 'env',       type: 'keyword',  detail: 'object',   info: 'Environment access (get)', boost: 98 },
-  { path: 'variables', type: 'keyword',  detail: 'object',   info: 'Runtime variable access (get, set)', boost: 97 },
-  { path: 'log',       type: 'function', detail: 'levelOrMessage, ...args', info: 'Log output. Examples: voiden.log("hello"), voiden.log("warn", "rate limited")', boost: 96 },
-  { path: 'assert',    type: 'function', detail: 'actual, operator, expectedValue, message?', info: 'Assertion API. Example: voiden.assert(response.status, "==", 200, "Status OK")', boost: 91 },
+  { path: 'env',         type: 'keyword',  detail: 'object',   info: 'Environment access (get)', boost: 98 },
+  { path: 'variables',   type: 'keyword',  detail: 'object',   info: 'Runtime variable access (get, set)', boost: 97 },
+  { path: 'log',         type: 'function', detail: 'levelOrMessage, ...args', info: 'Log output. Examples: voiden.log("hello"), voiden.log("warn", "rate limited")', boost: 96 },
+  { path: 'sendRequest', type: 'function', detail: 'req: string | VdSendRequestOptions, cb? → Promise<VdResponse>', info: 'Send an HTTP/HTTPS request from JS. Example: const res = await voiden.sendRequest("{{BASE_URL}}/token")', boost: 95 },
+  { path: 'assert',      type: 'function', detail: 'actual, operator, expectedValue, message?', info: 'Assertion API. Example: voiden.assert(response.status, "==", 200, "Status OK")', boost: 91 },
   { path: 'cancel',    type: 'function', detail: '()',        info: 'Cancel the request (pre-script only)', boost: 90 },
 
   // ── voiden.request.* ──────────────────────────────────────

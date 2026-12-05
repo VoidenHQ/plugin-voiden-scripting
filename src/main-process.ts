@@ -14,9 +14,12 @@
 
 import type { ElectronExtensionContext, ElectronPlugin } from "@voiden/sdk/electron";
 import { spawn, execFile } from "child_process";
+import crypto from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import { writeWrapperFile, type WrapperFile } from "./lib/wrapperFile";
@@ -24,6 +27,21 @@ import { writeWrapperFile, type WrapperFile } from "./lib/wrapperFile";
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const SCRIPT_TIMEOUT_MS = 10_000;
+const SCRIPT_MAX_TIMEOUT_MS = 600_000;
+const RPC_MAX_BODY_BYTES = 50 * 1024 * 1024;
+
+interface MainProcessRequestContext {
+  request?: {
+    send?: (params: {
+      request: any;
+      event?: any;
+      projectPath?: string;
+      requestFilePath?: string;
+      variablesOverlay?: Record<string, any>;
+      signal?: AbortSignal;
+    }) => Promise<any>;
+  };
+}
 
 /**
  * Fallback extended PATH so Electron GUI apps on macOS/Linux have a chance of
@@ -293,6 +311,127 @@ function safeJson(val: string, fallback: any): any {
   try { return JSON.parse(val); } catch { return fallback; }
 }
 
+interface RpcServerHandle {
+  url: string;
+  token: string;
+  close: () => Promise<void>;
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > RPC_MAX_BODY_BYTES) {
+      throw new Error("RPC payload too large");
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  return text ? JSON.parse(text) : {};
+}
+
+function tokensEqual(authHeader: string | undefined, expectedAuth: Buffer): boolean {
+  if (!authHeader) return false;
+  const actual = Buffer.from(authHeader, "utf8");
+  if (actual.length !== expectedAuth.length) return false;
+  return crypto.timingSafeEqual(actual, expectedAuth);
+}
+
+/**
+ * Spin up an ephemeral `127.0.0.1:0` loopback HTTP RPC server for one `script:executeNode`
+ * run, authenticated with a random per-run bearer token.
+ */
+async function startScriptRpcServer(params: {
+  sendRequest?: NonNullable<MainProcessRequestContext["request"]>["send"];
+  event: any;
+  projectPath?: string | null;
+  requestFilePath?: string;
+  baseOverlayVariables?: Record<string, any>;
+  signal: AbortSignal;
+  onRequestStart: () => void;
+  onRequestEnd: () => void;
+}): Promise<RpcServerHandle> {
+  const rpcToken = crypto.randomBytes(32).toString("hex");
+  const expectedAuth = Buffer.from(`Bearer ${rpcToken}`, "utf8");
+
+  const server = http.createServer(async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/send-request") {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Not found" }));
+      return;
+    }
+
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+    if (!tokensEqual(authHeader, expectedAuth)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Unauthorized" }));
+      return;
+    }
+
+    let body: any;
+    try {
+      body = await readJsonBody(req);
+    } catch (err: any) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: err?.message || "Invalid JSON payload" }));
+      return;
+    }
+
+    if (!params.sendRequest) {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Main-process request executor is unavailable." }));
+      return;
+    }
+
+    params.onRequestStart();
+    try {
+      const inFlight = body?.inFlightVariables && typeof body.inFlightVariables === "object"
+        ? body.inFlightVariables
+        : undefined;
+      const variablesOverlay = params.baseOverlayVariables || inFlight
+        ? { ...(params.baseOverlayVariables || {}), ...(inFlight || {}) }
+        : undefined;
+
+      const response = await params.sendRequest({
+        request: body?.request,
+        event: params.event,
+        projectPath: params.projectPath || undefined,
+        requestFilePath: params.requestFilePath,
+        variablesOverlay,
+        signal: params.signal,
+      });
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, response }));
+    } catch (err: any) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: err?.message || String(err || "Request failed") }));
+    } finally {
+      params.onRequestEnd();
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${addr.port}/send-request`,
+    token: rpcToken,
+    close: async () => {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 // ─── Shared result types ──────────────────────────────────────────────────────
 
 interface ScriptResult {
@@ -344,10 +483,6 @@ export default function createVoidenScriptingMainPlugin(
 
           const projectPath = await ctx.project.getActive(event);
           const baseVariables = await loadProjectVariables(projectPath);
-          const mergedPayload = {
-            ...payload,
-            variables: { ...baseVariables, ...(payload.variables || {}) },
-          };
           const searchPath = await runtimeSearchPath();
 
           let wrapper: WrapperFile;
@@ -361,58 +496,201 @@ export default function createVoidenScriptingMainPlugin(
             };
           }
 
-          return new Promise<ScriptResult>((resolve) => {
-            const child = spawn(nodePath, [wrapper.file], {
-              timeout: SCRIPT_TIMEOUT_MS,
-              stdio: ["pipe", "pipe", "pipe"],
-              cwd: projectPath || undefined,
-              env: { ...process.env, PATH: searchPath },
-            });
+          const sendRequestFn = (ctx as unknown as MainProcessRequestContext).request?.send;
+          const scriptTimeoutMs =
+            typeof payload.scriptTimeoutMs === "number" && payload.scriptTimeoutMs > 0
+              ? payload.scriptTimeoutMs
+              : SCRIPT_TIMEOUT_MS;
+          const maxTimeoutMs =
+            typeof payload.maxTimeoutMs === "number" && payload.maxTimeoutMs > 0
+              ? payload.maxTimeoutMs
+              : SCRIPT_MAX_TIMEOUT_MS;
 
-            let stdout = "";
-            let stderr = "";
-            child.stdout.on("data", (d: Buffer) => { stdout += d.toString(); });
-            child.stderr.on("data", (d: Buffer) => { stderr += d.toString(); });
+          const rpcAbort = new AbortController();
+          let inFlightRpc = 0;
+          let remainingMs = scriptTimeoutMs;
+          let sliceStart = Date.now();
+          let scriptTimer: ReturnType<typeof setTimeout> | undefined;
+          let hardCapTimer: ReturnType<typeof setTimeout> | undefined;
+          let settled = false;
+          let child: ReturnType<typeof spawn> | undefined;
 
-            child.on("close", async (code) => {
-              const exitCode = code ?? -1;
-              if (code !== 0 && !stdout) {
+          const clearTimers = () => {
+            if (scriptTimer) { clearTimeout(scriptTimer); scriptTimer = undefined; }
+            if (hardCapTimer) { clearTimeout(hardCapTimer); hardCapTimer = undefined; }
+          };
+
+          const pauseTimer = () => {
+            if (inFlightRpc === 0) {
+              if (scriptTimer) { clearTimeout(scriptTimer); scriptTimer = undefined; }
+              remainingMs = Math.max(1, remainingMs - (Date.now() - sliceStart));
+            }
+            inFlightRpc++;
+          };
+
+          const resumeTimer = () => {
+            inFlightRpc = Math.max(0, inFlightRpc - 1);
+            if (inFlightRpc === 0 && !settled) {
+              armTimer();
+            }
+          };
+
+          let settleRun: (res: ScriptResult) => void = () => {};
+
+          const armTimer = () => {
+            if (settled || inFlightRpc > 0) return;
+            if (scriptTimer) clearTimeout(scriptTimer);
+            sliceStart = Date.now();
+            scriptTimer = setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              clearTimers();
+              rpcAbort.abort();
+              try { child?.kill("SIGKILL"); } catch { /* ignore */ }
+              settleRun({
+                success: false, logs: [],
+                error: `Script execution timed out after ${scriptTimeoutMs}ms`,
+                cancelled: false, exitCode: -1,
+              });
+            }, remainingMs);
+          };
+
+          const rpcServer = await startScriptRpcServer({
+            sendRequest: sendRequestFn,
+            event,
+            projectPath,
+            requestFilePath: typeof payload.requestFilePath === "string" ? payload.requestFilePath : undefined,
+            baseOverlayVariables: payload.variables && typeof payload.variables === "object" ? payload.variables : undefined,
+            signal: rpcAbort.signal,
+            onRequestStart: pauseTimer,
+            onRequestEnd: resumeTimer,
+          });
+
+          const mergedPayload = {
+            ...payload,
+            variables: { ...baseVariables, ...(payload.variables || {}) },
+            rpcUrl: rpcServer.url,
+            rpcToken: rpcServer.token,
+            scriptTimeoutMs,
+            maxTimeoutMs,
+          };
+
+          try {
+            return await new Promise<ScriptResult>((resolve) => {
+              settleRun = resolve;
+              let spawned: ReturnType<typeof spawn>;
+              try {
+                spawned = spawn(nodePath, [wrapper.file], {
+                  stdio: ["pipe", "pipe", "pipe"],
+                  cwd: projectPath || undefined,
+                  env: { ...process.env, PATH: searchPath },
+                });
+              } catch (spawnErr: any) {
+                settled = true;
                 resolve({
                   success: false, logs: [],
-                  error: stderr || `Node.js exited with code ${code}`,
-                  cancelled: false, exitCode,
+                  error: `Failed to spawn Node.js: ${spawnErr?.message || spawnErr}`,
+                  cancelled: false, exitCode: -1,
                 });
                 return;
               }
-              try {
-                const lines = stdout.split(/\r?\n/).filter((l) => l.trim());
-                const result = JSON.parse(lines[lines.length - 1] || stdout) as ScriptResult;
-                result.exitCode = result.success === false && exitCode === 0 ? 1 : exitCode;
-                if (result.modifiedVariables && Object.keys(result.modifiedVariables).length > 0) {
-                  const current = await loadProjectVariables(projectPath);
-                  await persistProjectVariables(projectPath, { ...current, ...result.modifiedVariables });
-                }
-                resolve(result);
-              } catch {
+              child = spawned;
+
+              hardCapTimer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                clearTimers();
+                rpcAbort.abort();
+                try { spawned.kill("SIGKILL"); } catch { /* ignore */ }
                 resolve({
                   success: false, logs: [],
-                  error: `Failed to parse Node.js output: ${stdout.slice(0, 500)}`,
-                  cancelled: false, exitCode,
+                  error: `Script execution exceeded maximum timeout of ${maxTimeoutMs}ms`,
+                  cancelled: false, exitCode: -1,
                 });
-              }
-            });
+              }, maxTimeoutMs);
+              armTimer();
 
-            child.on("error", (err) => {
-              resolve({
-                success: false, logs: [],
-                error: `Failed to spawn Node.js: ${err.message}`,
-                cancelled: false, exitCode: -1,
+              let stdout = "";
+              let stderr = "";
+              spawned.stdout.on("data", (d: Buffer) => { stdout += d.toString(); });
+              spawned.stderr.on("data", (d: Buffer) => { stderr += d.toString(); });
+
+              spawned.on("close", async (code) => {
+                if (settled) return;
+                settled = true;
+                clearTimers();
+                const exitCode = code ?? -1;
+                if (code !== 0 && !stdout) {
+                  resolve({
+                    success: false, logs: [],
+                    error: stderr || `Node.js exited with code ${code}`,
+                    cancelled: false, exitCode,
+                  });
+                  return;
+                }
+                try {
+                  const lines = stdout.split(/\r?\n/).filter((l) => l.trim());
+                  const result = JSON.parse(lines[lines.length - 1] || stdout) as ScriptResult;
+                  result.exitCode = result.success === false && exitCode === 0 ? 1 : exitCode;
+                  if (result.modifiedVariables && Object.keys(result.modifiedVariables).length > 0) {
+                    const current = await loadProjectVariables(projectPath);
+                    await persistProjectVariables(projectPath, { ...current, ...result.modifiedVariables });
+                  }
+                  resolve(result);
+                } catch {
+                  resolve({
+                    success: false, logs: [],
+                    error: `Failed to parse Node.js output: ${stdout.slice(0, 500)}`,
+                    cancelled: false, exitCode,
+                  });
+                }
               });
-            });
 
-            child.stdin.write(JSON.stringify(mergedPayload));
-            child.stdin.end();
-          }).finally(wrapper.cleanup);
+              spawned.on("error", (err) => {
+                if (settled) return;
+                settled = true;
+                clearTimers();
+                resolve({
+                  success: false, logs: [],
+                  error: `Failed to spawn Node.js: ${err.message}`,
+                  cancelled: false, exitCode: -1,
+                });
+              });
+
+              spawned.stdin.write(JSON.stringify(mergedPayload));
+              spawned.stdin.end();
+            });
+          } finally {
+            clearTimers();
+            rpcAbort.abort();
+            await rpcServer.close();
+            await wrapper.cleanup();
+          }
+        },
+      );
+
+      // Direct HTTP sub-request helper for renderer/Web Worker fallbacks
+      // Exposed as: ext:voiden-scripting:script:sendRequest
+      ctx.ipc.handle(
+        "script:sendRequest",
+        async (event: any, payload: any): Promise<{ ok: boolean; response?: any; error?: string }> => {
+          const sendRequestFn = (ctx as unknown as MainProcessRequestContext).request?.send;
+          if (!sendRequestFn) {
+            return { ok: false, error: "Main-process request executor is unavailable." };
+          }
+          try {
+            const projectPath = await ctx.project.getActive(event);
+            const response = await sendRequestFn({
+              request: payload?.request,
+              event,
+              projectPath: projectPath || undefined,
+              requestFilePath: typeof payload?.requestFilePath === "string" ? payload.requestFilePath : undefined,
+              variablesOverlay: payload?.variables && typeof payload.variables === "object" ? payload.variables : undefined,
+            });
+            return { ok: true, response };
+          } catch (err: any) {
+            return { ok: false, error: err?.message || String(err || "Request failed") };
+          }
         },
       );
 
@@ -662,6 +940,7 @@ export default function createVoidenScriptingMainPlugin(
 
     async onunload() {
       ctx.ipc.removeHandler("script:executeNode");
+      ctx.ipc.removeHandler("script:sendRequest");
       ctx.ipc.removeHandler("script:executePython");
       ctx.ipc.removeHandler("script:executeShell");
     },
