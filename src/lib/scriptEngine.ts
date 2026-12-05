@@ -9,12 +9,30 @@
  * access is always synchronous inside scripts.
  */
 
-import type { VdApi, ScriptLog, ScriptExecutionResult, ScriptLanguage } from './types';
+import type { VdApi, ScriptLog, ScriptExecutionResult, ScriptLanguage, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types';
 
-const SCRIPT_TIMEOUT_MS = 5_000;
+const SCRIPT_TIMEOUT_MS = 10_000;
+const SCRIPT_MAX_TIMEOUT_MS = 600_000;
+
+/** Optional runtime configuration passed to {@link executeScript}. */
+export interface ExecuteScriptOptions {
+  /** Absolute `.void` file path of the owning request (for folder-level `.env` resolution). */
+  requestFilePath?: string;
+  /** Override base script timeout in milliseconds (defaults to `10000`). */
+  timeoutMs?: number;
+  /** Override hard-cap timeout in milliseconds (defaults to `600000`). */
+  maxTimeoutMs?: number;
+}
 
 type WorkerToHostMessage =
   | { type: 'log'; args: any[] }
+  | {
+      type: 'sendRequest';
+      id: number;
+      request: any;
+      variables?: Record<string, any>;
+      modifiedVariables?: Record<string, any>;
+    }
   | {
       type: 'done';
       success: boolean;
@@ -36,7 +54,7 @@ type WorkerToHostMessage =
     };
 
 // ---------------------------------------------------------------------------
-// Worker source — synchronous API (no RPC). env/variables pre-loaded.
+// Worker source — async sendRequest RPC via postMessage; env/vars pre-loaded.
 // ---------------------------------------------------------------------------
 export const workerSource = `
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -49,6 +67,9 @@ export const workerSource = `
   const logs = [];
   const assertions = [];
   let cancelled = false;
+  let _rpcSeq = 0;
+  const _pendingRpc = new Map();
+  const _pendingCallbacks = new Set();
 
   function _normalizeLevel(value) {
     if (typeof value !== 'string') return null;
@@ -110,8 +131,56 @@ export const workerSource = `
     }
   }
 
+  function _sendRequestRpc(req) {
+    const id = ++_rpcSeq;
+    return new Promise(function(resolve, reject) {
+      _pendingRpc.set(id, { resolve: resolve, reject: reject });
+      self.postMessage({
+        type: 'sendRequest',
+        id: id,
+        request: req,
+        variables: Object.assign({}, _variablesData),
+        modifiedVariables: Object.assign({}, _modifiedVariables),
+      });
+    });
+  }
+
+  function _invokeSendRequest(req, cb) {
+    let promise;
+    try {
+      promise = _sendRequestRpc(req);
+    } catch (syncErr) {
+      promise = Promise.reject(syncErr);
+    }
+    if (typeof cb === 'function') {
+      const tracked = promise.then(
+        function(res) {
+          return Promise.resolve(cb(null, res)).then(function() { return res; });
+        },
+        function(err) {
+          const errObj = err instanceof Error ? err : new Error(String(err || 'Request failed'));
+          return Promise.resolve(cb(errObj, undefined)).then(function() { return undefined; });
+        }
+      );
+      _pendingCallbacks.add(tracked);
+      const cleanup = function() { _pendingCallbacks.delete(tracked); };
+      tracked.then(cleanup, cleanup);
+      return tracked;
+    }
+    return promise;
+  }
+
   self.onmessage = async (event) => {
     const data = event.data;
+    if (data && data.type === 'sendRequestResult') {
+      const entry = _pendingRpc.get(data.id);
+      if (entry) {
+        _pendingRpc.delete(data.id);
+        if (data.ok) entry.resolve(data.response);
+        else entry.reject(new Error(data.error || 'Request failed'));
+      }
+      return;
+    }
     if (data && data.type === 'start') {
       requestState = data.request;
       responseState = data.response;
@@ -144,12 +213,16 @@ export const workerSource = `
           assertions.push({ passed, message: message ? String(message) : '', condition: _toConditionText(actual) + ' ' + normalizedOperator + ' ' + _toConditionText(expected), actualValue: _serializeAssertionValue(actual), operator: normalizedOperator, expectedValue: _serializeAssertionValue(expected) });
         },
         cancel: function() { cancelled = true; },
+        sendRequest: function(req, cb) { return _invokeSendRequest(req, cb); },
       };
 
       try {
         const _require = typeof require !== 'undefined' ? require : undefined;
         const fn = new AsyncFunction('voiden', 'vd', 'require', scriptBody);
         await fn(voiden, voiden, _require);
+        while (_pendingCallbacks.size > 0) {
+          await Promise.all(Array.from(_pendingCallbacks));
+        }
         self.postMessage({ type: 'done', success: true, cancelled, logs, assertions, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables: _modifiedVariables });
       } catch (error) {
         self.postMessage({ type: 'done', success: false, cancelled, logs, assertions, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables: _modifiedVariables, error: (error && (error.stack || error.message)) ? String(error.stack || error.message) : String(error) });
@@ -159,16 +232,55 @@ export const workerSource = `
 `;
 
 // ---------------------------------------------------------------------------
-// Node host wrapper — simplified (no RPC). Passes pre-loaded data to worker.
+// Node host wrapper — forwards sendRequest RPCs to loopback HTTP server and
+// pauses the script timeout timer while sub-requests are in flight.
 // ---------------------------------------------------------------------------
 export const nodeHostWrapperSource = `
 'use strict';
 var Worker = require('worker_threads').Worker;
+var http = require('http');
+var https = require('https');
+var URL = require('url').URL;
 var _chunks = [];
 function _writeResult(result, exitCode) {
   process.stdout.write(JSON.stringify(result) + '\\n', function() {
     process.exit(exitCode);
   });
+}
+function _postRpc(rpcUrl, rpcToken, bodyObj, cb) {
+  try {
+    var u = new URL(rpcUrl);
+    var mod = u.protocol === 'https:' ? https : http;
+    var payload = Buffer.from(JSON.stringify(bodyObj), 'utf8');
+    var req = mod.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + u.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': payload.length,
+        'Authorization': 'Bearer ' + (rpcToken || '')
+      }
+    }, function(res) {
+      var resChunks = [];
+      res.on('data', function(c) { resChunks.push(c); });
+      res.on('end', function() {
+        var raw = Buffer.concat(resChunks).toString('utf8');
+        try {
+          var parsed = JSON.parse(raw);
+          if (parsed && parsed.ok) cb(null, parsed.response);
+          else cb(new Error((parsed && parsed.error) || 'RPC request failed (' + res.statusCode + ')'));
+        } catch (parseErr) {
+          cb(new Error('Invalid RPC response: ' + raw.slice(0, 200)));
+        }
+      });
+    });
+    req.on('error', function(err) { cb(err); });
+    req.end(payload);
+  } catch (err) {
+    cb(err);
+  }
 }
 process.stdin.on('data', function(c) { _chunks.push(c); });
 process.stdin.on('end', function() {
@@ -176,6 +288,10 @@ process.stdin.on('end', function() {
   var _workerSource = _input.workerSource;
   var _envData = _input.envVars || {};
   var _variablesData = _input.variables || {};
+  var _rpcUrl = _input.rpcUrl;
+  var _rpcToken = _input.rpcToken;
+  var _scriptTimeoutMs = typeof _input.scriptTimeoutMs === 'number' && _input.scriptTimeoutMs > 0 ? _input.scriptTimeoutMs : 10000;
+  var _maxTimeoutMs = typeof _input.maxTimeoutMs === 'number' && _input.maxTimeoutMs > 0 ? _input.maxTimeoutMs : 600000;
 
   var _shim = [
     "var workerThreads = require('worker_threads');",
@@ -185,25 +301,77 @@ process.stdin.on('end', function() {
   ].join('\\n');
 
   var _worker = new Worker(_shim + _workerSource, { eval: true });
+  var _settled = false;
+  var _remainingMs = _scriptTimeoutMs;
+  var _sliceStart = Date.now();
+  var _inFlight = 0;
+  var _scriptTimer = null;
+  var _hardCapTimer = null;
 
-  var _timeout = setTimeout(function() {
-    _worker.terminate();
-    _writeResult({ success: false, logs: [], error: 'Script execution timed out after 10000ms', cancelled: false, modifiedVariables: {} }, 1);
-  }, 10000);
+  function _finish(result, exitCode) {
+    if (_settled) return;
+    _settled = true;
+    if (_scriptTimer) clearTimeout(_scriptTimer);
+    if (_hardCapTimer) clearTimeout(_hardCapTimer);
+    try { _worker.terminate(); } catch {}
+    _writeResult(result, exitCode);
+  }
+
+  function _armScriptTimer() {
+    if (_settled || _inFlight > 0) return;
+    if (_scriptTimer) clearTimeout(_scriptTimer);
+    _sliceStart = Date.now();
+    _scriptTimer = setTimeout(function() {
+      _finish({ success: false, logs: [], error: 'Script execution timed out after ' + _scriptTimeoutMs + 'ms', cancelled: false, modifiedVariables: {} }, 1);
+    }, _remainingMs);
+  }
+
+  function _pauseScriptTimer() {
+    if (_inFlight === 0) {
+      if (_scriptTimer) { clearTimeout(_scriptTimer); _scriptTimer = null; }
+      _remainingMs = Math.max(1, _remainingMs - (Date.now() - _sliceStart));
+    }
+    _inFlight++;
+  }
+
+  function _resumeScriptTimer() {
+    _inFlight = Math.max(0, _inFlight - 1);
+    if (_inFlight === 0) _armScriptTimer();
+  }
+
+  _hardCapTimer = setTimeout(function() {
+    _finish({ success: false, logs: [], error: 'Script execution exceeded maximum timeout of ' + _maxTimeoutMs + 'ms', cancelled: false, modifiedVariables: {} }, 1);
+  }, _maxTimeoutMs);
 
   _worker.on('message', function(msg) {
+    if (!msg) return;
+    if (msg.type === 'sendRequest') {
+      if (!_rpcUrl) {
+        _worker.postMessage({ type: 'sendRequestResult', id: msg.id, ok: false, error: 'voiden.sendRequest() RPC bridge is unavailable.' });
+        return;
+      }
+      _pauseScriptTimer();
+      _postRpc(_rpcUrl, _rpcToken, { request: msg.request, inFlightVariables: msg.modifiedVariables || {} }, function(err, response) {
+        _resumeScriptTimer();
+        if (_settled) return;
+        if (err) {
+          _worker.postMessage({ type: 'sendRequestResult', id: msg.id, ok: false, error: err.message || String(err) });
+        } else {
+          _worker.postMessage({ type: 'sendRequestResult', id: msg.id, ok: true, response: response });
+        }
+      });
+      return;
+    }
     if (msg.type === 'done') {
-      clearTimeout(_timeout);
-      _worker.terminate();
-      _writeResult({ success: msg.success, logs: msg.logs || [], assertions: msg.assertions || [], cancelled: msg.cancelled || false, error: msg.error, modifiedRequest: msg.modifiedRequest, modifiedResponse: msg.modifiedResponse, modifiedVariables: msg.modifiedVariables || {} }, msg.success ? 0 : 1);
+      _finish({ success: msg.success, logs: msg.logs || [], assertions: msg.assertions || [], cancelled: msg.cancelled || false, error: msg.error, modifiedRequest: msg.modifiedRequest, modifiedResponse: msg.modifiedResponse, modifiedVariables: msg.modifiedVariables || {} }, msg.success ? 0 : 1);
     }
   });
 
   _worker.on('error', function(err) {
-    clearTimeout(_timeout);
-    _writeResult({ success: false, logs: [], error: err.stack || err.message || String(err), cancelled: false, modifiedVariables: {} }, 1);
+    _finish({ success: false, logs: [], error: err.stack || err.message || String(err), cancelled: false, modifiedVariables: {} }, 1);
   });
 
+  _armScriptTimer();
   _worker.postMessage({ type: 'start', script: _input.scriptBody, request: _input.request || {}, response: _input.response || null, envData: _envData, variablesData: _variablesData });
 });
 `;
@@ -668,6 +836,7 @@ async function executeScriptInProcess(scriptBody: string, vdApi: VdApi): Promise
 
   const { envVars, variables: variablesData } = await preloadEnvAndVariables();
   const modifiedVariables: Record<string, any> = {};
+  const pendingCallbacks = new Set<Promise<any>>();
 
   const normalizeLevel = (value: any): ScriptLog['level'] | null => {
     if (typeof value !== 'string') return null;
@@ -733,11 +902,45 @@ async function executeScriptInProcess(scriptBody: string, vdApi: VdApi): Promise
       assertions.push({ passed: evaluateAssertion(actual, normalizedOperator, expected), message: message ? String(message) : '', condition: `${toConditionText(actual)} ${normalizedOperator} ${toConditionText(expected)}`, actualValue: actual, operator: normalizedOperator, expectedValue: expected });
     },
     cancel: () => { cancelled = true; },
+    sendRequest: (req: string | VdSendRequestOptions, cb?: VdSendRequestCallback): Promise<VdResponse> => {
+      const sendWithVars = (vdApi.sendRequest as any)?.__sendWithVars;
+      let promise: Promise<VdResponse>;
+      if (typeof sendWithVars === 'function') {
+        promise = sendWithVars(req, { ...modifiedVariables });
+      } else if (typeof vdApi.sendRequest === 'function') {
+        promise = vdApi.sendRequest(req);
+      } else {
+        promise = Promise.reject(new Error('voiden.sendRequest() is not available in this execution environment.'));
+      }
+
+      if (typeof cb === 'function') {
+        const tracked = promise.then(
+          async (res) => {
+            await cb(null, res);
+            return res;
+          },
+          async (err: any) => {
+            const errorObj = err instanceof Error ? err : new Error(String(err || 'Request failed'));
+            await cb(errorObj, undefined);
+            return undefined as unknown as VdResponse;
+          },
+        );
+        pendingCallbacks.add(tracked);
+        const cleanup = () => pendingCallbacks.delete(tracked);
+        tracked.then(cleanup, cleanup);
+        return tracked;
+      }
+
+      return promise;
+    },
   };
 
   try {
     const scriptFn = new AsyncFunction('voiden', 'vd', scriptBody);
     await scriptFn(voiden, voiden);
+    while (pendingCallbacks.size > 0) {
+      await Promise.all(Array.from(pendingCallbacks));
+    }
     for (const [key, value] of Object.entries(modifiedVariables)) {
       try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
     }
@@ -777,14 +980,28 @@ async function executePythonScript(scriptBody: string, vdApi: VdApi): Promise<Sc
 // ---------------------------------------------------------------------------
 // Node.js execution  →  ext:voiden-scripting:script:executeNode
 // ---------------------------------------------------------------------------
-async function executeNodeScript(scriptBody: string, vdApi: VdApi): Promise<ScriptExecutionResult> {
+async function executeNodeScript(
+  scriptBody: string,
+  vdApi: VdApi,
+  options?: ExecuteScriptOptions,
+): Promise<ScriptExecutionResult> {
   const { envVars, variables } = await preloadEnvAndVariables();
 
   try {
     const result = await (window as any).electron?.ipc?.invoke(
       'ext:voiden-scripting:script:executeNode',
-      { scriptBody, nodeHostWrapper: nodeHostWrapperSource, workerSource,
-        request: vdApi.request, response: vdApi.response, envVars, variables },
+      {
+        scriptBody,
+        nodeHostWrapper: nodeHostWrapperSource,
+        workerSource,
+        request: vdApi.request,
+        response: vdApi.response,
+        envVars,
+        variables,
+        requestFilePath: options?.requestFilePath,
+        scriptTimeoutMs: options?.timeoutMs,
+        maxTimeoutMs: options?.maxTimeoutMs,
+      },
     );
 
     if (!result) return { success: false, logs: [], error: 'Node.js execution bridge unavailable', cancelled: false, exitCode: -1 };
@@ -856,17 +1073,26 @@ async function executeShellScript(scriptBody: string, vdApi: VdApi): Promise<Scr
  * Shell: ext:voiden-scripting:script:executeShell (dedicated bash runner, no intermediate Node)
  *
  * All languages pre-load env vars and variables — no await needed inside scripts.
+ *
+ * @param scriptBody User script source code.
+ * @param vdApi Pre-populated Voiden scripting API surface.
+ * @param language Script language (`'javascript' | 'python' | 'shell'`).
+ * @param options Optional execution configuration (request file path, timeouts).
+ * @returns Script execution outcome including logs, assertions, cancelled flag, and mutations.
+ * @example
+ * const result = await executeScript(body, vdApi, 'javascript', { requestFilePath });
  */
 export async function executeScript(
   scriptBody: string,
   vdApi: VdApi,
-  language: ScriptLanguage = 'javascript'
+  language: ScriptLanguage = 'javascript',
+  options?: ExecuteScriptOptions,
 ): Promise<ScriptExecutionResult> {
   if (language === 'python') return executePythonScript(scriptBody, vdApi);
   if (language === 'shell') return executeShellScript(scriptBody, vdApi);
 
   // JavaScript — try Node.js subprocess first (enables require/import)
-  if ((window as any).electron?.ipc?.invoke) return executeNodeScript(scriptBody, vdApi);
+  if ((window as any).electron?.ipc?.invoke) return executeNodeScript(scriptBody, vdApi, options);
 
   // Fallback: Web Worker (no require support)
   if (typeof Worker === 'undefined') return executeScriptInProcess(scriptBody, vdApi);
@@ -877,25 +1103,80 @@ export async function executeScript(
   const workerUrl = URL.createObjectURL(blob);
   const worker = new Worker(workerUrl);
   URL.revokeObjectURL(workerUrl);
+  const scriptTimeoutMs = typeof options?.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : SCRIPT_TIMEOUT_MS;
+  const maxTimeoutMs = typeof options?.maxTimeoutMs === 'number' && options.maxTimeoutMs > 0 ? options.maxTimeoutMs : SCRIPT_MAX_TIMEOUT_MS;
 
   return new Promise<ScriptExecutionResult>((resolve) => {
     let settled = false;
+    let remainingMs = scriptTimeoutMs;
+    let sliceStart = Date.now();
+    let inFlight = 0;
+    let scriptTimer: ReturnType<typeof setTimeout> | undefined;
+    let hardCapTimer: ReturnType<typeof setTimeout> | undefined;
+
     const finish = (result: ScriptExecutionResult) => {
       if (settled) return;
       settled = true;
+      if (scriptTimer) clearTimeout(scriptTimer);
+      if (hardCapTimer) clearTimeout(hardCapTimer);
       worker.terminate();
       resolve(result);
     };
 
-    const timeout = setTimeout(() => {
-      finish({ success: false, logs, error: `Script execution timed out after ${SCRIPT_TIMEOUT_MS}ms`, cancelled: false, exitCode: -1 });
-    }, SCRIPT_TIMEOUT_MS);
+    const armScriptTimer = () => {
+      if (settled || inFlight > 0) return;
+      if (scriptTimer) clearTimeout(scriptTimer);
+      sliceStart = Date.now();
+      scriptTimer = setTimeout(() => {
+        finish({ success: false, logs, error: `Script execution timed out after ${scriptTimeoutMs}ms`, cancelled: false, exitCode: -1 });
+      }, remainingMs);
+    };
+
+    const pauseScriptTimer = () => {
+      if (inFlight === 0) {
+        if (scriptTimer) {
+          clearTimeout(scriptTimer);
+          scriptTimer = undefined;
+        }
+        remainingMs = Math.max(1, remainingMs - (Date.now() - sliceStart));
+      }
+      inFlight++;
+    };
+
+    const resumeScriptTimer = () => {
+      inFlight = Math.max(0, inFlight - 1);
+      if (inFlight === 0) armScriptTimer();
+    };
+
+    hardCapTimer = setTimeout(() => {
+      finish({ success: false, logs, error: `Script execution exceeded maximum timeout of ${maxTimeoutMs}ms`, cancelled: false, exitCode: -1 });
+    }, maxTimeoutMs);
 
     worker.onmessage = async (event: MessageEvent<WorkerToHostMessage>) => {
       const message = event.data;
       if (message.type === 'log') { logs.push({ level: 'log', args: message.args }); return; }
+      if (message.type === 'sendRequest') {
+        pauseScriptTimer();
+        try {
+          const sendWithVars = (vdApi.sendRequest as any)?.__sendWithVars;
+          const response = typeof sendWithVars === 'function'
+            ? await sendWithVars(message.request, message.modifiedVariables)
+            : typeof vdApi.sendRequest === 'function'
+              ? await vdApi.sendRequest(message.request)
+              : await Promise.reject(new Error('voiden.sendRequest() is not available in this execution environment.'));
+          if (!settled) {
+            worker.postMessage({ type: 'sendRequestResult', id: message.id, ok: true, response });
+          }
+        } catch (err: any) {
+          if (!settled) {
+            worker.postMessage({ type: 'sendRequestResult', id: message.id, ok: false, error: err?.message || String(err || 'Request failed') });
+          }
+        } finally {
+          resumeScriptTimer();
+        }
+        return;
+      }
       if (message.type === 'done') {
-        clearTimeout(timeout);
         const modifiedVars = (message as any).modifiedVariables || {};
         for (const [key, value] of Object.entries(modifiedVars)) {
           try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
@@ -905,10 +1186,10 @@ export async function executeScript(
     };
 
     worker.onerror = (error) => {
-      clearTimeout(timeout);
       finish({ success: false, logs, error: error.message || 'Worker execution failed', cancelled: false, exitCode: -1 });
     };
 
+    armScriptTimer();
     worker.postMessage({ type: 'start', script: scriptBody, request: vdApi.request, response: vdApi.response, envData, variablesData });
   });
 }

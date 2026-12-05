@@ -204,9 +204,10 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
       // Per-load-cycle state — reset on each loadEnabledPlugins() call.
       let cachedDoc: any = null
       let cliEnv: Record<string, string> = {}
+      let cliSendRequest: any = undefined
 
       // ── Stage 1: Pre-processing (priority 5) ────────────────────────────────
-      // Capture editor document, CLI env, and runtime vars injected by the runner.
+      // Capture editor document, CLI env, runtime vars, and sendRequest helper injected by the runner.
       context.pipeline.registerHook(
         'pre-processing',
         (ctx: any) => {
@@ -220,6 +221,9 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           // runner.ts injects the shared runtimeVars reference via editor.__cliVars
           // Stash it so pre-send and post-processing hooks can read/write it.
           ctx.requestState.metadata._cliVarsRef = (ctx.editor as any).__cliVars ?? {}
+          // runner.ts injects the CLI sub-request executor via editor.__cliSendRequest
+          cliSendRequest = (ctx.editor as any).__cliSendRequest
+          ctx.requestState.metadata._cliSendRequest = cliSendRequest
         },
         5,
       )
@@ -237,6 +241,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           // Merge persistent vars (~/.voiden/.process.env.json) with in-memory runtime vars.
           // The cliVarsRef is a shared reference — mutations propagate to the run loop.
           const cliVarsRef: Record<string, any> = ctx.requestState.metadata?._cliVarsRef ?? {}
+          const sendRequestFn = ctx.requestState.metadata?._cliSendRequest ?? cliSendRequest
           const variables = { ...loadVariables(), ...cliVarsRef }
           const vdReq = buildVdRequest(ctx.requestState)
 
@@ -247,6 +252,8 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
             null,
             cliEnv,
             variables,
+            false,
+            sendRequestFn,
           )
 
           // Apply request mutations back to pipeline state
@@ -288,6 +295,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
 
           const { executeHeadlessScript } = await import('./lib/headlessScriptEngine.js')
           const cliVarsRef: Record<string, any> = ctx.requestState?.metadata?._cliVarsRef ?? {}
+          const sendRequestFn = ctx.requestState?.metadata?._cliSendRequest ?? cliSendRequest
           const variables = { ...loadVariables(), ...cliVarsRef }
           const vdReq = buildVdRequest(ctx.requestState)
           const vdRes = buildVdResponse(ctx.responseState)
@@ -299,6 +307,8 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
             vdRes,
             cliEnv,
             variables,
+            false,
+            sendRequestFn,
           )
 
           // Apply response mutations back

@@ -18,7 +18,10 @@ export interface VdRequest {
   pathParams: VdKeyValueCollection;
 }
 
+/** HTTP response exposed to scripts as `voiden.response` or returned by `voiden.sendRequest()`. */
 export interface VdResponse {
+  /** True for 2xx HTTP status codes (`status >= 200 && status < 300`); populated on `voiden.sendRequest()` responses. */
+  ok?: boolean;
   status: number;
   statusText: string;
   headers: Record<string, string>;
@@ -28,6 +31,46 @@ export interface VdResponse {
   time: number;
   size: number;
 }
+
+/**
+ * Request options accepted by `voiden.sendRequest()`.
+ *
+ * @example
+ * const opts: VdSendRequestOptions = {
+ *   url: '{{BASE_URL}}/oauth/token',
+ *   method: 'POST',
+ *   headers: { Authorization: 'Basic abc' },
+ *   body: { grant_type: 'client_credentials' },
+ *   timeout: 5000,
+ * };
+ */
+export interface VdSendRequestOptions {
+  /** Target URL (supports `{{ENV_VAR}}` and `{{process.VAR}}` interpolation). */
+  url: string;
+  /** HTTP method (defaults to `'GET'`). */
+  method?: string;
+  /** Request headers as an object map, single `{ key, value }`, or `{ key, value, enabled? }[]`. */
+  headers?: VdKeyValueCollection;
+  /** Query parameters appended to the URL. */
+  queryParams?: VdKeyValueCollection;
+  /** Path parameters substituted into `{param}` placeholders in the URL. */
+  pathParams?: VdKeyValueCollection;
+  /** Request body string or JSON-serializable object (auto-stringified with `application/json`). */
+  body?: any;
+  /** Explicit `Content-Type` header override. */
+  contentType?: string;
+  /** Per-request timeout in milliseconds (`0` disables timeout). Overrides settings default when provided. */
+  timeout?: number;
+  /** Whether HTTP 3xx redirects should be followed automatically. */
+  followRedirects?: boolean;
+  /** Optional `.voiden/certificates.yaml` profile name, `'auto'`, or `'none'`. */
+  clientCertificate?: string;
+  /** Per-request TLS certificate verification override (`true` disables verification). */
+  disableTlsVerification?: boolean;
+}
+
+/** Optional Node-style error-first callback accepted as the second argument to `voiden.sendRequest()`. */
+export type VdSendRequestCallback = (err: Error | null, res?: VdResponse) => void;
 
 export interface VdVariables {
   get: (key: string) => Promise<any>;
@@ -46,6 +89,26 @@ export interface VdApi {
   log: (levelOrMessage: any, ...args: any[]) => void;
   assert?: (actual: any, operator: string, expectedValue: any, message?: string) => void;
   cancel: () => void;
+  /**
+   * Send an HTTP/HTTPS sub-request from a pre-request or post-response script (JavaScript).
+   * Honors the active environment, folder `.env`, runtime/in-flight variables, proxy settings,
+   * TLS verification, client certificates, and configured timeouts.
+   *
+   * Resolves cleanly for HTTP 4xx/5xx responses (`res.ok === false`); rejects (or passes `err`
+   * to `cb`) on network, DNS, TLS, timeout, certificate, or unresolved-variable errors.
+   *
+   * @param req Target URL string or request options object.
+   * @param cb Optional error-first callback `(err, res) => void` (awaited before script exit).
+   * @returns Promise resolving to the response object (matching `voiden.response` plus `ok`).
+   * @example
+   * const res = await voiden.sendRequest({
+   *   url: '{{BASE_URL}}/auth/token',
+   *   method: 'POST',
+   *   body: { grant_type: 'client_credentials' },
+   * });
+   * if (res.ok) voiden.variables.set('ACCESS_TOKEN', res.body.access_token);
+   */
+  sendRequest: (req: string | VdSendRequestOptions, cb?: VdSendRequestCallback) => Promise<VdResponse>;
 }
 
 export interface ScriptAssertionResult {
