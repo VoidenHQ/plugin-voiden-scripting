@@ -165,6 +165,28 @@ TOKEN=$(voiden.variables.get "TOKEN")
 voiden.variables.set "TOKEN" "new-value"
 ```
 
+#### Cookies
+
+Stored cookies are sent and saved automatically, so a login followed by another request needs no script. Use these only to read or change them. `get` and `set` apply to the request's host unless a domain is given; changes take effect when the script finishes.
+
+```javascript
+const sid = voiden.cookies.get("session");        // get(name?, domain?)
+voiden.cookies.set("theme", "dark");              // set(name, value, { domain, path, secure, expires })
+voiden.cookies.clear("session");                  // clear(name?, domain?) — no arguments clears all
+```
+
+```python
+sid = voiden.cookies.get("session")
+voiden.cookies.set("theme", "dark", domain="example.com")
+voiden.cookies.clear("session")
+```
+
+```bash
+sid=$(voiden.cookies.get session)
+voiden.cookies.set theme dark example.com
+voiden.cookies.clear session
+```
+
 #### Assert
 
 ```javascript

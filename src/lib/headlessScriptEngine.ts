@@ -22,6 +22,7 @@ import { join, delimiter } from 'path'
 import { tmpdir, homedir } from 'os'
 import { workerSource, nodeHostWrapperSource, pythonWrapperSource, buildBashScript } from './scriptEngine.js'
 import { writeWrapperFile } from './wrapperFile.js'
+import { createCookiesApi, type ScriptCookie, type ScriptCookieOp } from './cookies.js'
 import type { ScriptExecutionResult, ScriptLog, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types.js'
 
 export type HeadlessScriptLanguage = 'javascript' | 'python' | 'shell'
@@ -286,6 +287,7 @@ function parseSubprocessResult(
       modifiedRequest:   r.modifiedRequest,
       modifiedResponse:  r.modifiedResponse,
       modifiedVariables: r.modifiedVariables,
+      cookieOps:         Array.isArray(r.cookieOps) ? r.cookieOps : [],
     }
   } catch {
     const errMsg = stderr.trim() || `Script output could not be parsed: ${raw.slice(0, 300)}`
@@ -303,6 +305,7 @@ async function executeJs(
   variables: Record<string, any>,
   sendRequestFn?: HeadlessSendRequestFn,
   options?: HeadlessScriptOptions,
+  cookies: ScriptCookie[] = [],
 ): Promise<ScriptExecutionResult> {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
@@ -324,6 +327,7 @@ async function executeJs(
     abortController.abort()
     rejectOnTimeout?.(new Error(reason))
   })
+  const cookieOps: ScriptCookieOp[] = []
 
   const normalizeOp = (op: string): string | null => {
     const map: Record<string, string> = {
@@ -370,6 +374,7 @@ async function executeJs(
     env: {
       get: (key: string) => envVars[key],
     },
+    cookies: createCookiesApi(cookies, cookieOps),
     variables: {
       get: (key: string) => localVars[key],
       set: (key: string, value: any) => { localVars[key] = value; modifiedVariables[key] = value },
@@ -453,9 +458,9 @@ async function executeJs(
       })(),
       timeoutPromise,
     ])
-    return { success: true, logs, assertions, cancelled, exitCode: 0, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables }
+    return { success: true, logs, assertions, cancelled, exitCode: 0, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables, cookieOps }
   } catch (err: any) {
-    return { success: false, logs, assertions, error: String(err?.stack || err?.message || err), cancelled, exitCode: 1, modifiedVariables }
+    return { success: false, logs, assertions, error: String(err?.stack || err?.message || err), cancelled, exitCode: 1, modifiedVariables, cookieOps }
   } finally {
     timerCtrl.cleanup()
   }
@@ -543,6 +548,7 @@ async function executeNodeWorker(
   variables: Record<string, any>,
   sendRequest?: HeadlessSendRequestFn,
   options?: HeadlessScriptOptions,
+  cookies: ScriptCookie[] = [],
 ): Promise<ScriptExecutionResult> {
   const scriptTimeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TIMEOUT_MS
   const maxTimeoutMs = options?.maxTimeoutMs && options.maxTimeoutMs > 0 ? options.maxTimeoutMs : MAX_TIMEOUT_MS
@@ -561,6 +567,7 @@ async function executeNodeWorker(
     : undefined
 
   const payload = JSON.stringify({
+    cookies,
     scriptBody,
     workerSource,          // the worker_threads source (nodeHostWrapperSource reads this)
     request:  request ?? {},
@@ -594,6 +601,7 @@ async function executePython(
   response: any,
   envVars: Record<string, string>,
   variables: Record<string, any>,
+  cookies: ScriptCookie[],
 ): Promise<ScriptExecutionResult> {
   const python = await getPythonBin()
   if (!python) {
@@ -606,6 +614,7 @@ async function executePython(
     }
   }
   const payload = JSON.stringify({
+    cookies,
     scriptBody,
     request:  request ?? {},
     response: response ?? null,
@@ -625,6 +634,7 @@ async function executeShell(
   response: any,
   envVars: Record<string, string>,
   variables: Record<string, any>,
+  cookies: ScriptCookie[],
 ): Promise<ScriptExecutionResult> {
   const uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   const dir = join(tmpdir(), `voiden-runner-${uid}`)
@@ -637,16 +647,18 @@ async function executeShell(
   const reqFile      = join(dir, 'request.tsv')
   const respFile     = join(dir, 'response.tsv')
   const scriptFile   = join(dir, 'user.sh')
+  const cookieFile   = join(dir, 'cookies.tsv')
   const wrapperFile  = join(dir, 'wrapper.sh')
 
   writeFileSync(scriptFile, scriptBody, 'utf-8')
-  for (const f of [logFile, varFile, assertFile, reqFile, respFile]) writeFileSync(f, '', 'utf-8')
+  for (const f of [logFile, varFile, assertFile, reqFile, respFile, cookieFile]) writeFileSync(f, '', 'utf-8')
 
   const bashScript = buildBashScript({
     request: request ?? {}, response: response ?? null,
     envVars, variables,
     logFile, varFile, assertFile, cancelFile, reqFile, respFile,
     userScriptFile: scriptFile,
+    cookies, cookieFile,
   })
   writeFileSync(wrapperFile, bashScript, 'utf-8')
 
@@ -680,7 +692,8 @@ async function executeShell(
       const modReq     = readTsvRequest(reqFile, request)
       const modResp    = readTsvResponse(respFile, response)
       const cancelled  = existsSync(cancelFile)
-      settle({ success: code === 0, logs, assertions, cancelled, exitCode: code ?? 0, modifiedRequest: modReq, modifiedResponse: modResp })
+      const cookieOps  = readTsvCookieOps(cookieFile)
+      settle({ success: code === 0, logs, assertions, cancelled, exitCode: code ?? 0, modifiedRequest: modReq, modifiedResponse: modResp, cookieOps })
     })
   })
 
@@ -700,6 +713,17 @@ function readTsvLogs(file: string): ScriptLog[] {
   return readFileSync(file, 'utf-8').split('\n').filter(Boolean).map(line => {
     const [b64Level, b64Msg] = line.split('\t')
     return { level: (b64d(b64Level) || 'log') as ScriptLog['level'], args: [b64d(b64Msg)] }
+  })
+}
+
+function readTsvCookieOps(file: string): ScriptCookieOp[] {
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf-8').split('\n').filter(Boolean).map(line => {
+    const [op, name, value, domain] = line.split('\t').map(b64d)
+    const scope = domain ? { domain } : {}
+    return op === 'set'
+      ? { op: 'set', name, value: value ?? '', ...scope }
+      : { op: 'clear', ...(name ? { name } : {}), ...scope }
   })
 }
 
@@ -776,9 +800,10 @@ export async function executeHeadlessScript(
   useWorker = false,
   sendRequest?: HeadlessSendRequestFn,
   options?: HeadlessScriptOptions,
+  cookies: ScriptCookie[] = [],
 ): Promise<ScriptExecutionResult> {
-  if (language === 'python') return executePython(scriptBody, request, response, envVars, variables)
-  if (language === 'shell')  return executeShell(scriptBody, request, response, envVars, variables)
-  if (useWorker)             return executeNodeWorker(scriptBody, request, response, envVars, variables, sendRequest, options)
-  return executeJs(scriptBody, request, response, envVars, variables, sendRequest, options)
+  if (language === 'python') return executePython(scriptBody, request, response, envVars, variables, cookies)
+  if (language === 'shell')  return executeShell(scriptBody, request, response, envVars, variables, cookies)
+  if (useWorker)             return executeNodeWorker(scriptBody, request, response, envVars, variables, sendRequest, options, cookies)
+  return executeJs(scriptBody, request, response, envVars, variables, sendRequest, options, cookies)
 }

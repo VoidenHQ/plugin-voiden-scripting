@@ -444,6 +444,7 @@ interface ScriptResult {
   modifiedRequest?: any;
   modifiedResponse?: any;
   modifiedVariables?: Record<string, any>;
+  cookieOps?: Array<Record<string, any>>;
 }
 
 // ─── Plugin factory ───────────────────────────────────────────────────────────
@@ -822,6 +823,7 @@ export default function createVoidenScriptingMainPlugin(
           const cancelFile     = path.join(tmpDir, "cancel");
           const reqFile        = path.join(tmpDir, "request.tsv");
           const respFile       = path.join(tmpDir, "response.tsv");
+          const cookieFile     = path.join(tmpDir, "cookies.tsv");
 
           // Replace placeholder paths embedded by buildBashScript() in scriptEngine.ts
           bashScript = bashScript
@@ -831,6 +833,7 @@ export default function createVoidenScriptingMainPlugin(
             .split("__VD_CANCEL__").join(cancelFile)
             .split("__VD_REQUEST__").join(reqFile)
             .split("__VD_RESPONSE__").join(respFile)
+            .split("__VD_COOKIE__").join(cookieFile)
             .split("__VD_USERSCRIPT__").join(userScriptFile);
 
           // Write user script to its own file so bash syntax errors don't abort the wrapper
@@ -841,6 +844,7 @@ export default function createVoidenScriptingMainPlugin(
           fsSync.writeFileSync(assertFile, "");
           fsSync.writeFileSync(reqFile, "");
           fsSync.writeFileSync(respFile, "");
+          fsSync.writeFileSync(cookieFile, "");
 
           const cleanup = () => {
             try { fsSync.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -866,6 +870,10 @@ export default function createVoidenScriptingMainPlugin(
               const reqRows    = readTsvB64(reqFile);
               const respRows   = readTsvB64(respFile);
               const cancelled  = fsSync.existsSync(cancelFile);
+              const cookieOps  = readTsvB64(cookieFile).map(([op, name, value, domain]) =>
+                op === "set"
+                  ? { op, name, value: value || "", ...(domain ? { domain } : {}) }
+                  : { op: "clear", ...(name ? { name } : {}), ...(domain ? { domain } : {}) });
 
               const logs: Array<{ level: string; args: any[] }> =
                 logRows.map((row) => ({ level: row[0] || "log", args: [row[1] || ""] }));
@@ -921,6 +929,7 @@ export default function createVoidenScriptingMainPlugin(
                 modifiedRequest,
                 modifiedResponse,
                 modifiedVariables,
+                cookieOps,
               });
             });
 

@@ -4,14 +4,17 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { transform } from "esbuild";
+import { build } from "esbuild";
 
-async function loadTs(relPath) {
-  const source = await readFile(new URL(relPath, import.meta.url), "utf8");
-  const { code } = await transform(source, { format: "esm", loader: "ts", target: "node20" });
-  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+async function loadTs(relativePath) {
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL(relativePath, import.meta.url))],
+    bundle: true, write: false, format: "esm", platform: "node", target: "node20",
+  });
+  return import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 }
 
 // Stand-in for launchers such as NVM Desktop's node.exe shim, which re-runs
