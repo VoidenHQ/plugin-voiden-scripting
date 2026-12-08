@@ -18,6 +18,7 @@ export const PreScriptHelp = () => (
       <p>voiden.env.get(key) — synchronous in all languages</p>
       <p>voiden.variables.get(key) / .set(key, val) — synchronous in all languages</p>
       <p className="font-semibold text-comment mt-2">Utilities (JS / Python)</p>
+      <p>voiden.sendRequest(urlOrOptions, callback?) — JS only: await HTTP/HTTPS request (honors env, proxy, certs)</p>
       <p>voiden.log(message) or voiden.log(level, ...args) — level: log/info/debug/warn/error</p>
       <p>voiden.assert(actual, operator, expected, message?) — e.g. voiden.assert(status, "==", 200)</p>
       <p>voiden.cancel() — Cancel the request</p>
@@ -56,6 +57,7 @@ export const PostScriptHelp = () => (
       <p>voiden.env.get(key) — synchronous in all languages</p>
       <p>voiden.variables.get(key) / .set(key, val) — synchronous in all languages</p>
       <p className="font-semibold text-comment mt-2">Utilities (JS / Python)</p>
+      <p>voiden.sendRequest(urlOrOptions, callback?) — JS only: await HTTP/HTTPS request (honors env, proxy, certs)</p>
       <p>voiden.log(message) or voiden.log(level, ...args) — level: log/info/debug/warn/error</p>
       <p>voiden.assert(actual, operator, expected, message?) — e.g. voiden.assert(status, "==", 200)</p>
       <p className="font-semibold text-comment mt-2">Shell (bash) API</p>

@@ -205,6 +205,31 @@ voiden.log "hello"
 voiden.log "warn" "rate limit"
 ```
 
+#### Send an HTTP/HTTPS sub-request (JavaScript)
+
+```javascript
+// Promise style (recommended) — honors active env, {{process.VAR}}, proxy, TLS, and client certs
+const res = await voiden.sendRequest({
+  url: "{{BASE_URL}}/oauth/token",
+  method: "POST",
+  headers: { Authorization: "Basic {{AUTH_TOKEN}}" },
+  body: { grant_type: "client_credentials" },
+  timeout: 5000,
+});
+if (res.ok) {
+  voiden.variables.set("ACCESS_TOKEN", res.body.access_token);
+}
+
+// Callback style (awaited automatically before script completion)
+voiden.sendRequest("{{BASE_URL}}/health", (err, res) => {
+  if (err) {
+    voiden.log("error", err.message);
+    return;
+  }
+  voiden.assert(res.status, "==", 200, "Health check OK");
+});
+```
+
 #### Cancel request (pre_script only)
 
 ```javascript
@@ -260,6 +285,7 @@ voiden.cancel
 | `voiden.variables.set(key, value)` | Set runtime variable — persists across requests. To use it outside a script, reference `{{process.key}}`, not `{{key}}` — see "Using a voiden.variables.set() Value Outside a Script" above. |
 | `voiden.log(...args)` | Log at `log` level |
 | `voiden.log("warn", ...args)` | Log at `log` / `info` / `debug` / `warn` / `error` |
+| `voiden.sendRequest(req, cb?)` | Send an HTTP/HTTPS sub-request (JS only). Accepts a URL string or `{ url, method?, headers?, queryParams?, pathParams?, body?, contentType?, timeout?, followRedirects?, clientCertificate?, disableTlsVerification? }`. Resolves to `{ ok, status, statusText, headers, cookies, body, time, size }` (4xx/5xx resolve cleanly with `ok: false`; network/DNS/TLS/timeout/unresolved-variable errors reject or pass `err` to `cb`). Object `body` is auto-stringified with default `Content-Type: application/json`. |
 | `voiden.assert(actual, op, expected, msg?)` | Record structured assertion |
 | `voiden.cancel()` | Cancel the request — pre_script only |
 
@@ -282,6 +308,17 @@ voiden.cancel
 ### JavaScript Patterns
 
 ```javascript
+// pre_script: fetch OAuth token before sending main request
+const tokenRes = await voiden.sendRequest({
+  url: "{{BASE_URL}}/oauth/token",
+  method: "POST",
+  body: { client_id: "{{CLIENT_ID}}", client_secret: "{{CLIENT_SECRET}}" },
+});
+if (tokenRes.ok) {
+  voiden.variables.set("ACCESS_TOKEN", tokenRes.body.access_token);
+  voiden.request.headers.push({ key: "Authorization", value: "Bearer " + tokenRes.body.access_token });
+}
+
 // pre_script: set a single header (replaces all headers)
 voiden.request.headers = { key: "Authorization", value: "Bearer " + voiden.variables.get("ACCESS_TOKEN") };
 

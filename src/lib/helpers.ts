@@ -7,7 +7,7 @@
  */
 
 import { executeScript } from './scriptEngine';
-import { buildVdRequest, buildVdResponse, buildVariablesApi, buildEnvApi } from './vdApi';
+import { buildVdRequest, buildVdResponse, buildVariablesApi, buildEnvApi, buildSendRequestApi } from './vdApi';
 import type { VdApi, ScriptExecutionResult, ScriptLanguage } from './types';
 
 export interface ScriptingHelpers {
@@ -34,6 +34,7 @@ export const scriptingHelpers: ScriptingHelpers = {
 
     // Get active env key and use proper builders
     const activeEnvKey = await (window as any).electron?.variables?.getActiveEnvKey?.();
+    const requestFilePath = requestState?.metadata?.requestFilePath;
     const variablesApi = buildVariablesApi(activeEnvKey);
     const envApi = buildEnvApi();
 
@@ -44,9 +45,10 @@ export const scriptingHelpers: ScriptingHelpers = {
       variables: variablesApi,
       log: () => {},
       cancel: () => {},
+      sendRequest: buildSendRequestApi({ requestFilePath }),
     };
 
-    return executeScript(scriptBody, vdApi, language);
+    return executeScript(scriptBody, vdApi, language, { requestFilePath });
   },
 
   /**
