@@ -19,6 +19,8 @@ const SCRIPT_MAX_TIMEOUT_MS = 600_000;
 export interface ExecuteScriptOptions {
   /** Absolute `.void` file path of the owning request (for folder-level `.env` resolution). */
   requestFilePath?: string;
+  /** `false` when the owning request has `cookie_jar: false`: script sub-requests then use no cookies. */
+  cookieJar?: boolean;
   /** Override base script timeout in milliseconds (defaults to `10000`). */
   timeoutMs?: number;
   /** Override hard-cap timeout in milliseconds (defaults to `600000`). */
@@ -1125,6 +1127,7 @@ async function executeNodeScript(
         envVars,
         variables,
         requestFilePath: options?.requestFilePath,
+        cookieJar: options?.cookieJar,
         scriptTimeoutMs: options?.timeoutMs,
         maxTimeoutMs: options?.maxTimeoutMs,
         cookies: (vdApi as any).cookieView ?? [],

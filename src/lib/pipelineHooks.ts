@@ -223,6 +223,8 @@ export async function preSendScriptHook(context: any): Promise<void> {
   const activeEnvKey = await (window as any).electron?.variables?.getActiveEnvKey?.();
   console.log('[preSendScriptHook] activeEnvKey:', activeEnvKey);
   const requestFilePath = await resolveActiveRequestFilePath(requestState);
+  // A request with `cookie_jar: false` keeps its script sub-requests out of the jar too.
+  const cookieJar = requestState?.metadata?.cookie_jar === false ? false : undefined;
   const variablesApi = buildVariablesApi(activeEnvKey);
   const envApi = buildEnvApi();
 
@@ -233,10 +235,10 @@ export async function preSendScriptHook(context: any): Promise<void> {
     variables: variablesApi,
     log: () => {},
     cancel: () => {},
-    sendRequest: buildSendRequestApi({ requestFilePath }),
+    sendRequest: buildSendRequestApi({ requestFilePath, cookieJar }),
   };
 
-  const result = await executeScript(scriptBody, vdApi, language, { requestFilePath });
+  const result = await executeScript(scriptBody, vdApi, language, { requestFilePath, cookieJar });
 
   // Apply request modifications back to pipeline state
   if (
@@ -328,6 +330,8 @@ export async function postProcessScriptHook(context: any): Promise<void> {
   const activeEnvKey = await (window as any).electron?.variables?.getActiveEnvKey?.();
   console.log('[postProcessScriptHook] activeEnvKey:', activeEnvKey);
   const requestFilePath = await resolveActiveRequestFilePath(requestState);
+  // A request with `cookie_jar: false` keeps its script sub-requests out of the jar too.
+  const cookieJar = requestState?.metadata?.cookie_jar === false ? false : undefined;
   const variablesApi = buildVariablesApi(activeEnvKey);
   const envApi = buildEnvApi();
 
@@ -338,10 +342,10 @@ export async function postProcessScriptHook(context: any): Promise<void> {
     variables: variablesApi,
     log: () => {},
     cancel: () => {},
-    sendRequest: buildSendRequestApi({ requestFilePath }),
+    sendRequest: buildSendRequestApi({ requestFilePath, cookieJar }),
   };
 
-  const result = await executeScript(scriptBody, vdApi, language, { requestFilePath });
+  const result = await executeScript(scriptBody, vdApi, language, { requestFilePath, cookieJar });
 
   // Apply response modifications back to pipeline state
   if (
