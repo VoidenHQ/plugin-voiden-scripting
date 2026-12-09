@@ -533,3 +533,25 @@ test("runner bundle contains no runtime @voiden/sdk or @voiden/executors imports
   const bundled = result.outputFiles[0].text;
   assert.equal(/@voiden\/(sdk|executors)/.test(bundled), false);
 });
+
+test("buildSendRequestApi passes cookieJar: false to the app, and nothing when the jar is on", async () => {
+  // vdApi only needs parseCookies from the SDK, which is not what is under test here.
+  const stubSdk = { name: "stub-sdk", setup: (b) => b.onResolve({ filter: /^@voiden\/sdk/ }, () => ({ path: "sdk", namespace: "stub" })) };
+  const built = await build({
+    entryPoints: [join(ROOT_DIR, "src/lib/vdApi.ts")], bundle: true, write: false, format: "esm", platform: "node", target: "node20",
+    plugins: [stubSdk, { name: "stub-load", setup: (b) => b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export const parseCookies = () => ({});", loader: "js" })) }],
+  });
+  const { buildSendRequestApi } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString("base64")}`);
+  const payloads = [];
+  globalThis.window = {
+    electron: { ipc: { invoke: async (_channel, payload) => { payloads.push(payload); return { ok: true, response: { status: 200 } }; } } },
+  };
+  try {
+    await buildSendRequestApi({ requestFilePath: "/p/a.void", cookieJar: false })("https://x.test");
+    await buildSendRequestApi({ requestFilePath: "/p/a.void" })("https://x.test");
+  } finally {
+    delete globalThis.window;
+  }
+  assert.equal(payloads[0].cookieJar, false);
+  assert.equal(payloads[1].cookieJar, undefined);
+});

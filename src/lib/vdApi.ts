@@ -304,6 +304,8 @@ export function buildEnvApi(): { get: (key: string) => Promise<any> } {
  */
 export function buildSendRequestApi(options?: {
   requestFilePath?: string;
+  /** `false` when the owning request has `cookie_jar: false`: sub-requests then use no cookies. */
+  cookieJar?: boolean;
   getVariables?: () => Record<string, any>;
 }): (req: string | VdSendRequestOptions, cb?: VdSendRequestCallback) => Promise<VdResponse> {
   const sendWithVars = async (
@@ -321,6 +323,7 @@ export function buildSendRequestApi(options?: {
     const rpcResult = await ipcInvoke('ext:voiden-scripting:script:sendRequest', {
       request: req,
       requestFilePath: options?.requestFilePath,
+      cookieJar: options?.cookieJar,
       variables,
     });
     if (!rpcResult || rpcResult.ok === false) {

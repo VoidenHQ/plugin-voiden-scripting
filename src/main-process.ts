@@ -39,6 +39,7 @@ interface MainProcessRequestContext {
       requestFilePath?: string;
       variablesOverlay?: Record<string, any>;
       signal?: AbortSignal;
+      cookieJar?: boolean;
     }) => Promise<any>;
   };
 }
@@ -348,6 +349,7 @@ async function startScriptRpcServer(params: {
   event: any;
   projectPath?: string | null;
   requestFilePath?: string;
+  cookieJar?: boolean;
   baseOverlayVariables?: Record<string, any>;
   signal: AbortSignal;
   onRequestStart: () => void;
@@ -401,6 +403,7 @@ async function startScriptRpcServer(params: {
         requestFilePath: params.requestFilePath,
         variablesOverlay,
         signal: params.signal,
+        cookieJar: params.cookieJar,
       });
 
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -561,6 +564,7 @@ export default function createVoidenScriptingMainPlugin(
             event,
             projectPath,
             requestFilePath: typeof payload.requestFilePath === "string" ? payload.requestFilePath : undefined,
+            cookieJar: payload.cookieJar === false ? false : undefined,
             baseOverlayVariables: payload.variables && typeof payload.variables === "object" ? payload.variables : undefined,
             signal: rpcAbort.signal,
             onRequestStart: pauseTimer,
@@ -687,6 +691,7 @@ export default function createVoidenScriptingMainPlugin(
               projectPath: projectPath || undefined,
               requestFilePath: typeof payload?.requestFilePath === "string" ? payload.requestFilePath : undefined,
               variablesOverlay: payload?.variables && typeof payload.variables === "object" ? payload.variables : undefined,
+              cookieJar: payload?.cookieJar === false ? false : undefined,
             });
             return { ok: true, response };
           } catch (err: any) {
