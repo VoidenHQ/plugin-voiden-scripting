@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { transform } from "esbuild";
+import { build } from "esbuild";
 
 async function loadScriptEngineSources() {
-  const source = await readFile(new URL("../src/lib/scriptEngine.ts", import.meta.url), "utf8");
-  const { code } = await transform(source, {
-    format: "esm",
-    loader: "ts",
-    target: "node20",
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL("../src/lib/scriptEngine.ts", import.meta.url))],
+    bundle: true, write: false, format: "esm", target: "node20",
   });
-  const moduleUrl = `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`;
   return import(moduleUrl);
 }
 

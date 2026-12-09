@@ -81,7 +81,14 @@ export interface VdEnv {
   get: (key: string) => Promise<any>;
 }
 
+export interface VdCookies {
+  get: (name?: string, domain?: string) => any;
+  set: (name: string, value: any, options?: Record<string, any>) => void;
+  clear: (name?: string, domain?: string) => void;
+}
+
 export interface VdApi {
+  cookies?: VdCookies;
   request: VdRequest;
   response?: VdResponse;
   env: VdEnv;
@@ -137,4 +144,6 @@ export interface ScriptExecutionResult {
   modifiedResponse?: VdResponse;
   /** Variables mutated by the script via vd.variables.set() */
   modifiedVariables?: Record<string, any>;
+  /** Changes made through voiden.cookies, for the host to apply */
+  cookieOps?: import('./cookies').ScriptCookieOp[];
 }

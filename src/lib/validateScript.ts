@@ -17,6 +17,9 @@ const SUPPORTED_VD_CALLS = new Set([
   'voiden.env.get',
   'voiden.variables.set',
   'voiden.variables.get',
+  'voiden.cookies.get',
+  'voiden.cookies.set',
+  'voiden.cookies.clear',
   'voiden.request.headers.push',
   'voiden.request.queryParams.push',
   'voiden.request.pathParams.push',
@@ -790,7 +793,7 @@ export function validateScript(scriptBody: string): ScriptValidationError[] {
           column: call.column,
           method: call.method,
           severity: 'warning',
-          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.request.headers/queryParams/pathParams.push, voiden.sendRequest, voiden.log, voiden.assert, voiden.cancel.`,
+          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.cookies.get/set/clear, voiden.request.headers/queryParams/pathParams.push, voiden.sendRequest, voiden.log, voiden.assert, voiden.cancel.`,
         });
         continue;
       }
@@ -953,7 +956,7 @@ export function validatePythonScript(scriptBody: string): ScriptValidationError[
           column: call.column,
           method: call.method,
           severity: 'warning',
-          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.request.headers/queryParams/pathParams.push, voiden.sendRequest, voiden.log, voiden.assert, voiden.cancel.`,
+          message: `Unknown function '${call.method}()'. Supported: voiden.env.get, voiden.variables.get/set, voiden.cookies.get/set/clear, voiden.request.headers/queryParams/pathParams.push, voiden.sendRequest, voiden.log, voiden.assert, voiden.cancel.`,
         });
         continue;
       }
@@ -1023,7 +1026,7 @@ export function validateShellScript(scriptBody: string): ScriptValidationError[]
     return result;
   };
 
-  const VOIDEN_SH_KEYWORDS = /^(voiden_log|voiden_env_get|voiden_variables_get|voiden_variables_set|voiden_assert|voiden_cancel|if|elif|else|fi|for|while|do|done|case|esac|function|return|export|local|echo|printf|source|\.)\b/;
+  const VOIDEN_SH_KEYWORDS = /^(voiden_log|voiden_env_get|voiden_variables_get|voiden_variables_set|voiden_cookies_get|voiden_cookies_set|voiden_cookies_clear|voiden_assert|voiden_cancel|if|elif|else|fi|for|while|do|done|case|esac|function|return|export|local|echo|printf|source|\.)\b/;
   const SH_CODE_SYMBOLS = /[=\$\(\)\[\]{};|&<>]/;
 
   for (let i = 0; i < lines.length; i++) {

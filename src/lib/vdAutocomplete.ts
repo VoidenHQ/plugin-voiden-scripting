@@ -57,6 +57,12 @@ const VD_COMPLETIONS: VdCompletion[] = [
   // ── voiden.env.* ─────────────────────────────────────────
   { path: 'env.get', type: 'method', detail: 'key: string → any', info: 'Read value from active environment. Usage: voiden.env.get("API_KEY")', boost: 89 },
 
+  // ── voiden.cookies.* ──────────────────────────────────────
+  { path: 'cookies',       type: 'keyword', detail: 'object',                     info: 'Cookie jar access (get, set, clear)', boost: 96 },
+  { path: 'cookies.get',   type: 'method',  detail: 'name?, domain? → string',    info: 'Read a stored cookie. Usage: voiden.cookies.get("session")', boost: 86 },
+  { path: 'cookies.set',   type: 'method',  detail: 'name, value, options?',      info: 'Store a cookie for the request host. Usage: voiden.cookies.set("session", "abc")', boost: 85 },
+  { path: 'cookies.clear', type: 'method',  detail: 'name?, domain?',             info: 'Remove cookies; with no arguments, all of them. Usage: voiden.cookies.clear("session")', boost: 84 },
+
   // ── voiden.variables.* ────────────────────────────────────
   { path: 'variables.get', type: 'method', detail: 'key: string → any', info: 'Get a runtime variable. Usage: voiden.variables.get("token")', boost: 88 },
   { path: 'variables.set', type: 'method', detail: 'key: string, value: any', info: 'Set a runtime variable. Usage: voiden.variables.set("token", value)', boost: 87 },
