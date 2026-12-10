@@ -202,15 +202,14 @@ function pushToReportEntries(metadata: any, result: any, logs: any[]) {
 const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
   return {
     onload() {
-      // Per-load-cycle state — reset on each loadEnabledPlugins() call.
-      let cachedDoc: any = null
-      let cliEnv: Record<string, string> = {}
-      let cliSendRequest: any = undefined
-      // The runner's cookie jar (editor.__cliCookies); absent when cookies are off.
-      let jar: { list(): any[]; apply(ops: any[], url?: string): void } | undefined
-      const cookiesFor = (url: string) => prepareScriptCookies(jar?.list() ?? [], url)
+      // Everything about the request being run (its document, env, cookie jar,
+      // sendRequest helper) lives on that request's own metadata, never in this
+      // closure: one loaded plugin serves every concurrent run (e.g. parallel
+      // MCP run_request calls), and shared state let one request run another's script.
+      type Jar = { list(): any[]; apply(ops: any[], url?: string): void }
+      const cookiesFor = (jar: Jar | undefined, url: string) => prepareScriptCookies(jar?.list() ?? [], url)
       // A change the jar rejects (or cannot save) is reported with the script's own logs.
-      const applyCookies = (result: any, url: string) => {
+      const applyCookies = (jar: Jar | undefined, result: any, url: string) => {
         if (!result.cookieOps?.length) return
         try { jar?.apply(result.cookieOps, url) } catch (error: any) {
           result.logs = [...(result.logs ?? []), { level: 'error', args: [`voiden.cookies: ${error?.message ?? error}`] }]
@@ -224,18 +223,17 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
         (ctx: any) => {
           if (!ctx.editor) return
           if (!ctx.requestState.metadata) ctx.requestState.metadata = {}
-          const doc = ctx.editor.getJSON()
-          ctx.requestState.metadata.editorDocument = doc
-          cachedDoc = doc
+          const meta = ctx.requestState.metadata
+          meta.editorDocument = ctx.editor.getJSON()
           // runner.ts injects env via editor.__cliEnv
-          cliEnv = (ctx.editor as any).__cliEnv ?? {}
-          jar = (ctx.editor as any).__cliCookies
+          meta._cliEnv = (ctx.editor as any).__cliEnv ?? {}
+          // The runner's cookie jar (editor.__cliCookies); absent when cookies are off.
+          meta._cliCookies = (ctx.editor as any).__cliCookies
           // runner.ts injects the shared runtimeVars reference via editor.__cliVars
           // Stash it so pre-send and post-processing hooks can read/write it.
-          ctx.requestState.metadata._cliVarsRef = (ctx.editor as any).__cliVars ?? {}
+          meta._cliVarsRef = (ctx.editor as any).__cliVars ?? {}
           // runner.ts injects the CLI sub-request executor via editor.__cliSendRequest
-          cliSendRequest = (ctx.editor as any).__cliSendRequest
-          ctx.requestState.metadata._cliSendRequest = cliSendRequest
+          meta._cliSendRequest = (ctx.editor as any).__cliSendRequest
         },
         5,
       )
@@ -245,15 +243,17 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
       context.pipeline.registerHook(
         'pre-send',
         async (ctx: any) => {
-          if (!cachedDoc) return
-          const scriptInfo = extractScript(cachedDoc, 'pre_script')
+          const meta = ctx.requestState.metadata ?? {}
+          if (!meta.editorDocument) return
+          const scriptInfo = extractScript(meta.editorDocument, 'pre_script')
           if (!scriptInfo || !stripComments(scriptInfo.body, scriptInfo.language)) return
 
           const { executeHeadlessScript } = await import('./lib/headlessScriptEngine.js')
           // Merge persistent vars (~/.voiden/.process.env.json) with in-memory runtime vars.
           // The cliVarsRef is a shared reference — mutations propagate to the run loop.
-          const cliVarsRef: Record<string, any> = ctx.requestState.metadata?._cliVarsRef ?? {}
-          const sendRequestFn = ctx.requestState.metadata?._cliSendRequest ?? cliSendRequest
+          const cliVarsRef: Record<string, any> = meta._cliVarsRef ?? {}
+          const cliEnv: Record<string, string> = meta._cliEnv ?? {}
+          const jar: Jar | undefined = meta._cliCookies
           const variables = { ...loadVariables(), ...cliVarsRef }
           const vdReq = buildVdRequest(ctx.requestState)
 
@@ -266,11 +266,11 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
             cliEnv,
             variables,
             false,
-            sendRequestFn,
+            meta._cliSendRequest,
             undefined,
-            cookiesFor(cookieUrl),
+            cookiesFor(jar, cookieUrl),
           )
-          applyCookies(result, cookieUrl)
+          applyCookies(jar, result, cookieUrl)
 
           // Apply request mutations back to pipeline state
           if (result.success && result.modifiedRequest) {
@@ -305,13 +305,15 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           if (!ctx.responseState.metadata) ctx.responseState.metadata = {}
           const rm = ctx.responseState.metadata
 
-          if (!cachedDoc) return
-          const scriptInfo = extractScript(cachedDoc, 'post_script')
+          const meta = ctx.requestState?.metadata ?? {}
+          if (!meta.editorDocument) return
+          const scriptInfo = extractScript(meta.editorDocument, 'post_script')
           if (!scriptInfo || !stripComments(scriptInfo.body, scriptInfo.language)) return
 
           const { executeHeadlessScript } = await import('./lib/headlessScriptEngine.js')
-          const cliVarsRef: Record<string, any> = ctx.requestState?.metadata?._cliVarsRef ?? {}
-          const sendRequestFn = ctx.requestState?.metadata?._cliSendRequest ?? cliSendRequest
+          const cliVarsRef: Record<string, any> = meta._cliVarsRef ?? {}
+          const cliEnv: Record<string, string> = meta._cliEnv ?? {}
+          const jar: Jar | undefined = meta._cliCookies
           const variables = { ...loadVariables(), ...cliVarsRef }
           const vdReq = buildVdRequest(ctx.requestState)
           const vdRes = buildVdResponse(ctx.responseState)
@@ -325,11 +327,11 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
             cliEnv,
             variables,
             false,
-            sendRequestFn,
+            meta._cliSendRequest,
             undefined,
-            cookiesFor(cookieUrl),
+            cookiesFor(jar, cookieUrl),
           )
-          applyCookies(result, cookieUrl)
+          applyCookies(jar, result, cookieUrl)
 
           // Apply response mutations back
           if (result.success && result.modifiedResponse) {
@@ -344,8 +346,6 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           rm.postScriptLogs       = result.logs ?? []
           rm.postScriptAssertions = result.assertions ?? []
           if (result.error) rm.postScriptError = result.error
-
-          cachedDoc = null
         },
         25,
       )
