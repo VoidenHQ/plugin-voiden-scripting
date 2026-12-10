@@ -13,10 +13,10 @@ import { validatePythonScript, validateScript } from './validateScript.js';
 import { scriptLogStore } from './logStore.js';
 import type { VdApi, ScriptLanguage } from './types.js';
 
-/** Module-level cache of the editor document captured during pre-processing. */
-let cachedEditorDocument: any = null;
-/** Module-level cache of the active .void file path captured during pre-processing. */
-let cachedRequestFilePath: string | undefined = undefined;
+// Everything about the request being run (its document, its file path) lives on
+// that request's own `requestState.metadata`, never at module level: these hooks
+// serve every concurrent run (e.g. a parallel Stitch), and shared state let one
+// request run another's script.
 
 async function resolveActiveRequestFilePath(requestState?: any): Promise<string | undefined> {
   const fromMetadata = requestState?.metadata?.requestFilePath;
@@ -35,7 +35,7 @@ async function resolveActiveRequestFilePath(requestState?: any): Promise<string 
     // Running outside Vite/app renderer
   }
 
-  return cachedRequestFilePath;
+  return undefined;
 }
 
 /**
@@ -157,18 +157,12 @@ export async function preProcessingScriptHook(context: any): Promise<void> {
   }
 
   const filePath = await resolveActiveRequestFilePath(context.requestState);
-  if (filePath) {
-    cachedRequestFilePath = filePath;
-    if (!context.requestState.metadata.requestFilePath) {
-      context.requestState.metadata.requestFilePath = filePath;
-    }
+  if (filePath && !context.requestState.metadata.requestFilePath) {
+    context.requestState.metadata.requestFilePath = filePath;
   }
 
   // Don't overwrite if another extension already captured the document
-  if (context.requestState.metadata.editorDocument) {
-    cachedEditorDocument = context.requestState.metadata.editorDocument;
-    return;
-  }
+  if (context.requestState.metadata.editorDocument) return;
 
   let editorJson = context.editor.getJSON();
 
@@ -181,7 +175,6 @@ export async function preProcessingScriptHook(context: any): Promise<void> {
   }
 
   context.requestState.metadata.editorDocument = editorJson;
-  cachedEditorDocument = editorJson;
 }
 
 /**
@@ -190,7 +183,7 @@ export async function preProcessingScriptHook(context: any): Promise<void> {
  */
 export async function preSendScriptHook(context: any): Promise<void> {
   const { requestState } = context;
-  const doc = cachedEditorDocument;
+  const doc = requestState?.metadata?.editorDocument;
   if (!doc) return;
 
   const scriptInfo = extractScriptFromDoc(doc, 'pre_script');
@@ -290,7 +283,7 @@ export async function preSendScriptHook(context: any): Promise<void> {
  */
 export async function postProcessScriptHook(context: any): Promise<void> {
   const { requestState, responseState } = context;
-  const doc = cachedEditorDocument;
+  const doc = requestState?.metadata?.editorDocument;
 
   // Always carry pre-script assertions into response metadata, even when no post script runs.
   if (!responseState.metadata) responseState.metadata = {};
@@ -384,8 +377,4 @@ export async function postProcessScriptHook(context: any): Promise<void> {
 
   // Push to sidebar log store
   scriptLogStore.push('post', result.logs, postError, result.exitCode);
-
-  // Clear cached document after post-processing
-  cachedEditorDocument = null;
-  cachedRequestFilePath = undefined;
 }
