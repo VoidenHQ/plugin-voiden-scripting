@@ -122,7 +122,7 @@ test("main-process script:executeNode supports Promise, callbacks, in-flight var
         setTimeout(() => {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ delayed: true }));
-        }, 320);
+        }, 1200);
         return;
       }
       if (req.url === "/not-found") {
@@ -249,7 +249,7 @@ test("main-process script:executeNode supports Promise, callbacks, in-flight var
     assert.match(res2.modifiedVariables.CB_ERR_MSG, /ECONNREFUSED/);
     assert.equal(res2.modifiedVariables.CB_RES_WAS_UNDEFINED, true);
 
-    // 3. Timeout pauses while in-flight sendRequest runs (320ms request exceeds 150ms scriptTimeoutMs)
+    // 3. Timeout pauses while in-flight sendRequest runs (1200ms request exceeds 500ms scriptTimeoutMs)
     const res3 = await executeNode(
       {},
       {
@@ -258,7 +258,7 @@ test("main-process script:executeNode supports Promise, callbacks, in-flight var
         envVars: {},
         variables: {},
         request: {},
-        scriptTimeoutMs: 150,
+        scriptTimeoutMs: 500,
         maxTimeoutMs: 5000,
         scriptBody: `
           const res = await voiden.sendRequest("{{BASE_URL}}/slow");
