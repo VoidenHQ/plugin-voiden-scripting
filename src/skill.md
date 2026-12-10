@@ -278,6 +278,7 @@ voiden.cancel
 | `voiden.request.method` | `string` | HTTP method — read/write |
 | `voiden.request.headers` | `{key,value,enabled?}[]` | Headers — assign `{key,value}`, `[{key,value},…]`, or a `{Name:val}` map to replace all |
 | `voiden.request.headers.push({key, value, enabled?})` | — | Append one header without replacing existing |
+| `voiden.request.headers.remove(name)` | — | Remove every header with this name (case-insensitive). No-op if absent |
 | `voiden.request.body` | `any` | Body — read/write; must be a string for REST |
 | `voiden.request.queryParams` | `{key,value,enabled?}[]` | Query params — assign to replace all |
 | `voiden.request.queryParams.push({key, value, enabled?})` | — | Append one query param |
@@ -304,6 +305,8 @@ voiden.cancel
 |------|-------------|
 | `voiden.env.get(key)` | Get value from active environment |
 | `voiden.variables.get(key)` | Get runtime variable (synchronous) |
+| `voiden.variables.unset(key)` | Remove a runtime variable (also deleted from `.voiden/.process.env.json`). No-op if absent |
+| `voiden.variables.clear()` | Remove **all** runtime variables. Environment files are not touched |
 | `voiden.variables.set(key, value)` | Set runtime variable — persists across requests. To use it outside a script, reference `{{process.key}}`, not `{{key}}` — see "Using a voiden.variables.set() Value Outside a Script" above. |
 | `voiden.log(...args)` | Log at `log` level |
 | `voiden.log("warn", ...args)` | Log at `log` / `info` / `debug` / `warn` / `error` |
@@ -462,6 +465,7 @@ Calling a function with **no args returns (prints) the value**; calling with **a
 | `voiden.request.headers` | Print headers as JSON array |
 | `voiden.request.headers "Name" "Value"` | **Replace** all headers with one entry |
 | `voiden.request.headers.push "Name" "Value"` | **Append** header (keeps existing) |
+| `voiden.request.headers.remove "Name"` | **Remove** every header with this name (case-insensitive) |
 | `voiden.request.queryParams "key" "val"` | Replace all query params |
 | `voiden.request.queryParams.push "key" "val"` | Append query param |
 | `voiden.request.pathParams "key" "val"` | Replace all path params |
@@ -496,6 +500,8 @@ Env var equivalents: `$VOIDEN_RESPONSE_STATUS`, `$VOIDEN_RESPONSE_STATUS_TEXT`, 
 |------|-------------|
 | `voiden.env.get "KEY"` | Print env variable value |
 | `voiden.variables.get "KEY"` | Print runtime variable value |
+| `voiden.variables.unset "KEY"` | Remove a runtime variable |
+| `voiden.variables.clear` | Remove all runtime variables |
 | `voiden.variables.set "KEY" "value"` | Set and persist runtime variable. To use it outside a script, reference `{{process.KEY}}`, not `{{KEY}}` — see "Using a voiden.variables.set() Value Outside a Script" near the top of this file. |
 
 Underscore aliases also work: `voiden_env_get "KEY"`, `voiden_variables_get "KEY"`, `voiden_variables_set "KEY" "value"`

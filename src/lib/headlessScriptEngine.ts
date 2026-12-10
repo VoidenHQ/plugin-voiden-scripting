@@ -22,6 +22,8 @@ import { join, delimiter } from 'path'
 import { tmpdir, homedir } from 'os'
 import { workerSource, nodeHostWrapperSource, pythonWrapperSource, buildBashScript } from './scriptEngine.js'
 import { writeWrapperFile } from './wrapperFile.js'
+import { replayVarRows } from './varOps.js'
+import { attachHeaderRemove, applyHeaderRemoveOps } from './headerOps.js'
 import { createCookiesApi, type ScriptCookie, type ScriptCookieOp } from './cookies.js'
 import type { ScriptExecutionResult, ScriptLog, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types.js'
 
@@ -287,6 +289,7 @@ function parseSubprocessResult(
       modifiedRequest:   r.modifiedRequest,
       modifiedResponse:  r.modifiedResponse,
       modifiedVariables: r.modifiedVariables,
+      removedVariables:  Array.isArray(r.removedVariables) ? r.removedVariables : [],
       cookieOps:         Array.isArray(r.cookieOps) ? r.cookieOps : [],
     }
   } catch {
@@ -314,6 +317,7 @@ async function executeJs(
   let cancelled = false
   const localVars = { ...variables }
   const modifiedVariables: Record<string, any> = {}
+  const removedVariables: string[] = []
   const pendingCallbacks = new Set<Promise<any>>()
   const abortController = new AbortController()
   const scriptTimeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : TIMEOUT_MS
@@ -369,7 +373,7 @@ async function executeJs(
   const toText = (v: any) => { try { return JSON.stringify(v) } catch { return String(v) } }
 
   const voiden = {
-    request,
+    request: attachHeaderRemove(request),
     response,
     env: {
       get: (key: string) => envVars[key],
@@ -377,7 +381,15 @@ async function executeJs(
     cookies: createCookiesApi(cookies, cookieOps),
     variables: {
       get: (key: string) => localVars[key],
-      set: (key: string, value: any) => { localVars[key] = value; modifiedVariables[key] = value },
+      set: (key: string, value: any) => {
+        localVars[key] = value; modifiedVariables[key] = value
+        const i = removedVariables.indexOf(key); if (i >= 0) removedVariables.splice(i, 1)
+      },
+      unset: (key: string) => {
+        delete localVars[key]; delete modifiedVariables[key]
+        if (!removedVariables.includes(key)) removedVariables.push(key)
+      },
+      clear: () => { for (const k of Object.keys(localVars)) voiden.variables.unset(k) },
     },
     log: (levelOrMsg: any, ...args: any[]) => {
       const lvls = ['log', 'info', 'debug', 'warn', 'warning', 'error']
@@ -413,7 +425,8 @@ async function executeJs(
       }
 
       timerCtrl.pause()
-      const overlay = { ...localVars }
+      // Removed keys go over as null so the sub-request does not see the stored value.
+      const overlay = { ...localVars, ...Object.fromEntries(removedVariables.map((k) => [k, null])) }
       let reqPromise: Promise<VdResponse>
       try {
         reqPromise = Promise.resolve(sendRequestFn(req, overlay, abortController.signal))
@@ -458,9 +471,9 @@ async function executeJs(
       })(),
       timeoutPromise,
     ])
-    return { success: true, logs, assertions, cancelled, exitCode: 0, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables, cookieOps }
+    return { success: true, logs, assertions, cancelled, exitCode: 0, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables, removedVariables, cookieOps }
   } catch (err: any) {
-    return { success: false, logs, assertions, error: String(err?.stack || err?.message || err), cancelled, exitCode: 1, modifiedVariables, cookieOps }
+    return { success: false, logs, assertions, error: String(err?.stack || err?.message || err), cancelled, exitCode: 1, modifiedVariables, removedVariables, cookieOps }
   } finally {
     timerCtrl.cleanup()
   }
@@ -693,7 +706,8 @@ async function executeShell(
       const modResp    = readTsvResponse(respFile, response)
       const cancelled  = existsSync(cancelFile)
       const cookieOps  = readTsvCookieOps(cookieFile)
-      settle({ success: code === 0, logs, assertions, cancelled, exitCode: code ?? 0, modifiedRequest: modReq, modifiedResponse: modResp, cookieOps })
+      const { modified: modifiedVariables, removed: removedVariables } = replayVarRows(readTsvVarRows(varFile), variables)
+      settle({ success: code === 0, logs, assertions, cancelled, exitCode: code ?? 0, modifiedRequest: modReq, modifiedResponse: modResp, modifiedVariables, removedVariables, cookieOps })
     })
   })
 
@@ -714,6 +728,11 @@ function readTsvLogs(file: string): ScriptLog[] {
     const [b64Level, b64Msg] = line.split('\t')
     return { level: (b64d(b64Level) || 'log') as ScriptLog['level'], args: [b64d(b64Msg)] }
   })
+}
+
+function readTsvVarRows(file: string): string[][] {
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf-8').split('\n').filter(l => l.trim()).map(line => line.split('\t').map(b64d))
 }
 
 function readTsvCookieOps(file: string): ScriptCookieOp[] {
@@ -739,17 +758,21 @@ function readTsvAssertions(file: string): any[] {
 function readTsvRequest(file: string, original: any): any {
   if (!existsSync(file)) return original
   const result: Record<string, any> = { ...original }
+  let headersRemove = ''
   readFileSync(file, 'utf-8').split('\n').filter(Boolean).forEach(line => {
     const [b64k, b64v] = line.split('\t')
     const key = b64d(b64k)
     const val = b64d(b64v)
     if (!key) return
-    if (['headers', 'queryParams', 'pathParams'].includes(key)) {
+    if (key === 'headersRemove') {
+      headersRemove = val
+    } else if (['headers', 'queryParams', 'pathParams'].includes(key)) {
       try { result[key] = JSON.parse(val) } catch { result[key] = val }
     } else {
       result[key] = val
     }
   })
+  if (headersRemove) result.headers = applyHeaderRemoveOps(result.headers, headersRemove)
   return result
 }
 

@@ -40,6 +40,7 @@ const VD_COMPLETIONS: VdCompletion[] = [
   { path: 'request.method',      type: 'property', detail: 'string',              info: 'HTTP method (GET, POST, etc.) — read/write' },
   { path: 'request.headers',     type: 'property', detail: 'map | {key,value}[]', info: 'Request headers — read/write. Shell: voiden.request.headers() getter, export VOIDEN_REQUEST_HEADERS setter' },
   { path: 'request.headers.push', type: 'method',  detail: '{key, value, enabled?}', info: 'Append a header. Example: voiden.request.headers.push({ key: "X-Trace", value: "abc" })' },
+  { path: 'request.headers.remove', type: 'method', detail: 'name: string', info: 'Remove every header with this name (case-insensitive). Example: voiden.request.headers.remove("X-Debug")' },
   { path: 'request.body',        type: 'property', detail: 'any',                 info: 'Request body — read/write' },
   { path: 'request.queryParams', type: 'property', detail: 'map | {key,value}[]', info: 'Query params — read/write' },
   { path: 'request.queryParams.push', type: 'method', detail: '{key, value, enabled?}', info: 'Append a query param. Example: voiden.request.queryParams.push({ key: "page", value: "1" })' },
@@ -66,6 +67,8 @@ const VD_COMPLETIONS: VdCompletion[] = [
   // ── voiden.variables.* ────────────────────────────────────
   { path: 'variables.get', type: 'method', detail: 'key: string → any', info: 'Get a runtime variable. Usage: voiden.variables.get("token")', boost: 88 },
   { path: 'variables.set', type: 'method', detail: 'key: string, value: any', info: 'Set a runtime variable. Usage: voiden.variables.set("token", value)', boost: 87 },
+  { path: 'variables.unset', type: 'method', detail: 'key: string', info: 'Remove a runtime variable. Usage: voiden.variables.unset("token")', boost: 86 },
+  { path: 'variables.clear', type: 'method', detail: '()', info: 'Remove all runtime variables. Environment files are not touched. Usage: voiden.variables.clear()', boost: 85 },
 ];
 
 // ─── Shell-only completions ($VOIDEN_ env vars) ──────────────────────────────

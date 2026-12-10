@@ -75,6 +75,10 @@ export type VdSendRequestCallback = (err: Error | null, res?: VdResponse) => voi
 export interface VdVariables {
   get: (key: string) => Promise<any>;
   set: (key: string, value: any) => Promise<void>;
+  /** Remove one variable. */
+  unset: (key: string) => void | Promise<void>;
+  /** Remove every variable. */
+  clear: () => void | Promise<void>;
 }
 
 export interface VdEnv {
@@ -144,6 +148,8 @@ export interface ScriptExecutionResult {
   modifiedResponse?: VdResponse;
   /** Variables mutated by the script via vd.variables.set() */
   modifiedVariables?: Record<string, any>;
+  /** Variables the script removed via vd.variables.unset() / clear() */
+  removedVariables?: string[];
   /** Changes made through voiden.cookies, for the host to apply */
   cookieOps?: import('./cookies').ScriptCookieOp[];
 }

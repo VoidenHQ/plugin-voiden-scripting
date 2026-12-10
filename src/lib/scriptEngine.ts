@@ -10,6 +10,8 @@
  */
 
 import type { VdApi, ScriptLog, ScriptExecutionResult, ScriptLanguage, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types';
+import { hasVarChanges } from './varOps';
+import { attachHeaderRemove, headerRemoveSource } from './headerOps';
 import { createCookiesApi, prepareScriptCookies, resolveCookieUrl, type ScriptCookie, type ScriptCookieOp } from './cookies';
 
 const SCRIPT_TIMEOUT_MS = 10_000;
@@ -25,6 +27,20 @@ export interface ExecuteScriptOptions {
   timeoutMs?: number;
   /** Override hard-cap timeout in milliseconds (defaults to `600000`). */
   maxTimeoutMs?: number;
+}
+
+/** Save a script's variable changes through the host API. Removals run after sets. */
+async function persistVariableChanges(
+  vdApi: VdApi,
+  modified?: Record<string, any>,
+  removed?: string[],
+): Promise<void> {
+  for (const [key, value] of Object.entries(modified || {})) {
+    try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
+  }
+  for (const key of removed || []) {
+    try { await vdApi.variables.unset(key); } catch { /* best effort */ }
+  }
 }
 
 type WorkerToHostMessage =
@@ -53,6 +69,7 @@ type WorkerToHostMessage =
       modifiedRequest: any;
       modifiedResponse?: any;
       modifiedVariables?: Record<string, any>;
+      removedVariables?: string[];
       error?: string;
     };
 
@@ -61,6 +78,7 @@ type WorkerToHostMessage =
 // ---------------------------------------------------------------------------
 export const workerSource = `
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  ${headerRemoveSource}
 
   let requestState = null;
   let responseState = null;
@@ -69,6 +87,7 @@ export const workerSource = `
   let _cookies = [];
   const _cookieOps = [];
   const _modifiedVariables = {};
+  const _removedVariables = [];
   const logs = [];
   const assertions = [];
   let cancelled = false;
@@ -145,7 +164,8 @@ export const workerSource = `
         id: id,
         request: req,
         variables: Object.assign({}, _variablesData),
-        modifiedVariables: Object.assign({}, _modifiedVariables),
+        // Removed keys go over as null so the sub-request does not see the stored value.
+        modifiedVariables: _removedVariables.reduce(function(acc, k) { acc[k] = null; return acc; }, Object.assign({}, _modifiedVariables)),
       });
     });
   }
@@ -211,7 +231,7 @@ export const workerSource = `
       return;
     }
     if (data && data.type === 'start') {
-      requestState = data.request;
+      requestState = _attachHeaderRemove(data.request);
       responseState = data.response;
       _envData = data.envData || {};
       _variablesData = Object.assign({}, data.variablesData || {});
@@ -225,7 +245,17 @@ export const workerSource = `
         cookies: _cookiesApi,
         variables: {
           get: function(key) { return _variablesData[key]; },
-          set: function(key, value) { _variablesData[key] = value; _modifiedVariables[key] = value; },
+          set: function(key, value) {
+            _variablesData[key] = value; _modifiedVariables[key] = value;
+            const i = _removedVariables.indexOf(key); if (i >= 0) _removedVariables.splice(i, 1);
+          },
+          unset: function(key) {
+            delete _variablesData[key]; delete _modifiedVariables[key];
+            if (_removedVariables.indexOf(key) < 0) _removedVariables.push(key);
+          },
+          clear: function() {
+            Object.keys(_variablesData).forEach(function(k) { voiden.variables.unset(k); });
+          },
         },
         log: function(levelOrMessage) {
           const rest = Array.prototype.slice.call(arguments, 1);
@@ -254,9 +284,9 @@ export const workerSource = `
         while (_pendingCallbacks.size > 0) {
           await Promise.all(Array.from(_pendingCallbacks));
         }
-        self.postMessage({ type: 'done', success: true, cancelled, logs, assertions, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables: _modifiedVariables, cookieOps: _cookieOps });
+        self.postMessage({ type: 'done', success: true, cancelled, logs, assertions, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables: _modifiedVariables, removedVariables: _removedVariables, cookieOps: _cookieOps });
       } catch (error) {
-        self.postMessage({ type: 'done', success: false, cancelled, logs, assertions, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables: _modifiedVariables, cookieOps: _cookieOps, error: (error && (error.stack || error.message)) ? String(error.stack || error.message) : String(error) });
+        self.postMessage({ type: 'done', success: false, cancelled, logs, assertions, modifiedRequest: voiden.request, modifiedResponse: voiden.response, modifiedVariables: _modifiedVariables, removedVariables: _removedVariables, cookieOps: _cookieOps, error: (error && (error.stack || error.message)) ? String(error.stack || error.message) : String(error) });
       }
     }
   };
@@ -394,7 +424,7 @@ process.stdin.on('end', function() {
       return;
     }
     if (msg.type === 'done') {
-      _finish({ success: msg.success, logs: msg.logs || [], assertions: msg.assertions || [], cancelled: msg.cancelled || false, error: msg.error, modifiedRequest: msg.modifiedRequest, modifiedResponse: msg.modifiedResponse, modifiedVariables: msg.modifiedVariables || {}, cookieOps: msg.cookieOps || [] }, msg.success ? 0 : 1);
+      _finish({ success: msg.success, logs: msg.logs || [], assertions: msg.assertions || [], cancelled: msg.cancelled || false, error: msg.error, modifiedRequest: msg.modifiedRequest, modifiedResponse: msg.modifiedResponse, modifiedVariables: msg.modifiedVariables || {}, removedVariables: msg.removedVariables || [], cookieOps: msg.cookieOps || [] }, msg.success ? 0 : 1);
     }
   });
 
@@ -429,6 +459,7 @@ def main():
     assertions = []
     cancelled = False
     modified_variables = {}
+    removed_variables = []
     cookie_ops = []
 
     class _List:
@@ -458,6 +489,13 @@ def main():
                     continue
                 self._items.append(_wrap(v))
             return len(self._items)
+
+        def remove(self, name):
+            target = str(name).strip().lower()
+            def _matches(item):
+                key = getattr(item, "key", None) if not isinstance(item, dict) else item.get("key")
+                return isinstance(key, str) and key.strip().lower() == target
+            self._items = [item for item in self._items if not _matches(item)]
 
         def append(self, value): self._items.append(_wrap(value))
         def extend(self, values):
@@ -527,6 +565,13 @@ def main():
             serialized = _serialize(value)
             variables_data[key] = serialized
             modified_variables[key] = serialized
+            if key in removed_variables: removed_variables.remove(key)
+        def unset(self, key):
+            variables_data.pop(key, None)
+            modified_variables.pop(key, None)
+            if key not in removed_variables: removed_variables.append(key)
+        def clear(self):
+            for k in list(variables_data.keys()): self.unset(k)
 
     class _Env:
         def get(self, key): return env_data.get(key)
@@ -663,9 +708,9 @@ def main():
             if original_response is None or not _json_equal(candidate_response, original_response):
                 mod_response = candidate_response
 
-        result = {"success": True, "logs": logs, "assertions": assertions, "cancelled": cancelled, "modifiedRequest": mod_request, "modifiedResponse": mod_response, "modifiedVariables": modified_variables, "cookieOps": cookie_ops}
+        result = {"success": True, "logs": logs, "assertions": assertions, "cancelled": cancelled, "modifiedRequest": mod_request, "modifiedResponse": mod_response, "modifiedVariables": modified_variables, "removedVariables": removed_variables, "cookieOps": cookie_ops}
     except Exception as e:
-        result = {"success": False, "logs": logs, "assertions": assertions, "cancelled": cancelled, "error": traceback.format_exc(), "modifiedVariables": _serialize(modified_variables), "cookieOps": cookie_ops}
+        result = {"success": False, "logs": logs, "assertions": assertions, "cancelled": cancelled, "error": traceback.format_exc(), "modifiedVariables": _serialize(modified_variables), "removedVariables": removed_variables, "cookieOps": cookie_ops}
 
     print(json.dumps(result))
     sys.exit(0 if result.get("success") else 1)
@@ -774,13 +819,13 @@ export function buildBashScript(params: {
     '#!/bin/bash',
     'set +e',
     `_VD_LOG_FILE=${q(logFile)}`,
-    `_VD_VAR_FILE=${q(varFile)}`,
+    `_VD_VARSFILE=${q(varFile)}`,
     `_VD_ASSERT_FILE=${q(assertFile)}`,
     `_VD_CANCEL_FILE=${q(cancelFile)}`,
     `_VD_REQUEST_FILE=${q(reqFile)}`,
     `_VD_RESPONSE_FILE=${q(respFile)}`,
     `_VD_USERSCRIPT_FILE=${q(userScriptFile)}`,
-    'touch "$_VD_LOG_FILE" "$_VD_VAR_FILE" "$_VD_ASSERT_FILE" "$_VD_REQUEST_FILE" "$_VD_RESPONSE_FILE"',
+    'touch "$_VD_LOG_FILE" "$_VD_VARSFILE" "$_VD_ASSERT_FILE" "$_VD_REQUEST_FILE" "$_VD_RESPONSE_FILE"',
     '_vd_b64() { printf "%s" "$1" | base64 | tr -d "\\n"; }',
     'voiden_log() {',
     '  local _level="log"',
@@ -794,7 +839,16 @@ export function buildBashScript(params: {
     '  local _key="$1" _val="$2"',
     '  local _k="_VD_VAR_${_key//[^A-Za-z0-9_]/_}"',
     '  export "${_k}=${_val}"',
-    '  printf "%s\\t%s\\n" "$(_vd_b64 "$_key")" "$(_vd_b64 "$_val")" >> "$_VD_VAR_FILE"',
+    '  printf "%s\\t%s\\t\\n" "$(_vd_b64 "$_key")" "$(_vd_b64 "$_val")" >> "$_VD_VARSFILE"',
+    '}',
+    'voiden_variables_unset() {',
+    '  unset "_VD_VAR_${1//[^A-Za-z0-9_]/_}"',
+    '  printf "%s\\t\\t%s\\n" "$(_vd_b64 "$1")" "$(_vd_b64 unset)" >> "$_VD_VARSFILE"',
+    '}',
+    'voiden_variables_clear() {',
+    '  local _v',
+    '  for _v in ${!_VD_VAR_@}; do unset "$_v"; done',
+    '  printf "%s\\t\\t%s\\n" "$(_vd_b64 -)" "$(_vd_b64 clear)" >> "$_VD_VARSFILE"',
     '}',
     'voiden_cancel() { touch "$_VD_CANCEL_FILE"; }',
     `_VD_OPS_FILE=${q(cookieFile)}`,
@@ -835,6 +889,8 @@ export function buildBashScript(params: {
     'voiden.env.get() { voiden_env_get "$@"; }',
     'voiden.variables.get() { voiden_variables_get "$@"; }',
     'voiden.variables.set() { voiden_variables_set "$@"; }',
+    'voiden.variables.unset() { voiden_variables_unset "$@"; }',
+    'voiden.variables.clear() { voiden_variables_clear; }',
     'voiden.cookies.get() { voiden_cookies_get "$@"; }',
     'voiden.cookies.set() { voiden_cookies_set "$@"; }',
     'voiden.cookies.clear() { voiden_cookies_clear "$@"; }',
@@ -875,10 +931,14 @@ export function buildBashScript(params: {
     '  export "$_var"',
     '}',
     '# collection setters: 2 args = set as single {key,value}; 1 arg = raw JSON; 0 args = getter',
-    'voiden.request.headers()     { if [ $# -ge 2 ]; then _vd_set_kv VOIDEN_REQUEST_HEADERS "$1" "$2"; elif [ $# -gt 0 ]; then export VOIDEN_REQUEST_HEADERS="$(_vd_val "$@")"; else printf "%s" "$VOIDEN_REQUEST_HEADERS"; fi; }',
+    'voiden.request.headers()     { if [ $# -ge 2 ]; then _VD_HDR_OPS=""; _vd_set_kv VOIDEN_REQUEST_HEADERS "$1" "$2"; elif [ $# -gt 0 ]; then _VD_HDR_OPS=""; export VOIDEN_REQUEST_HEADERS="$(_vd_val "$@")"; else printf "%s" "$VOIDEN_REQUEST_HEADERS"; fi; }',
     'voiden.request.queryParams() { if [ $# -ge 2 ]; then _vd_set_kv VOIDEN_REQUEST_QUERY_PARAMS "$1" "$2"; elif [ $# -gt 0 ]; then export VOIDEN_REQUEST_QUERY_PARAMS="$(_vd_val "$@")"; else printf "%s" "$VOIDEN_REQUEST_QUERY_PARAMS"; fi; }',
     'voiden.request.pathParams()  { if [ $# -ge 2 ]; then _vd_set_kv VOIDEN_REQUEST_PATH_PARAMS "$1" "$2"; elif [ $# -gt 0 ]; then export VOIDEN_REQUEST_PATH_PARAMS="$(_vd_val "$@")"; else printf "%s" "$VOIDEN_REQUEST_PATH_PARAMS"; fi; }',
     'voiden.request.headers.push()     { _vd_push_kv VOIDEN_REQUEST_HEADERS "$1" "$2"; }',
+    '# headers.remove: each call records the name and a snapshot of the header list. The host',
+    '# replays them after the script ends, so a header pushed after a remove is kept.',
+    '_VD_HDR_OPS=""',
+    'voiden.request.headers.remove() { _VD_HDR_OPS="${_VD_HDR_OPS}$(_vd_b64 "$1"):$(_vd_b64 "$VOIDEN_REQUEST_HEADERS"),"; }',
     'voiden.request.queryParams.push() { _vd_push_kv VOIDEN_REQUEST_QUERY_PARAMS "$1" "$2"; }',
     'voiden.request.pathParams.push()  { _vd_push_kv VOIDEN_REQUEST_PATH_PARAMS "$1" "$2"; }',
     '# response getters and writable setters (status, statusText, body)',
@@ -939,6 +999,7 @@ export function buildBashScript(params: {
     'printf "%s\\t%s\\n" "$(_vd_b64 "method")"      "$(_vd_b64 "$VOIDEN_REQUEST_METHOD")"       >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "body")"        "$(_vd_b64 "$VOIDEN_REQUEST_BODY")"         >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "headers")"     "$(_vd_b64 "$VOIDEN_REQUEST_HEADERS")"      >> "$_VD_REQUEST_FILE"',
+    'printf "%s\\t%s\\n" "$(_vd_b64 "headersRemove")" "$(_vd_b64 "$_VD_HDR_OPS")"          >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "queryParams")" "$(_vd_b64 "$VOIDEN_REQUEST_QUERY_PARAMS")" >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "pathParams")"  "$(_vd_b64 "$VOIDEN_REQUEST_PATH_PARAMS")"  >> "$_VD_REQUEST_FILE"',
     '# Write modified response fields (only when a response exists)',
@@ -962,6 +1023,7 @@ async function executeScriptInProcess(scriptBody: string, vdApi: VdApi): Promise
 
   const { envVars, variables: variablesData } = await preloadEnvAndVariables();
   const modifiedVariables: Record<string, any> = {};
+  const removedVariables: string[] = [];
   const pendingCallbacks = new Set<Promise<any>>();
   const cookieOps: ScriptCookieOp[] = [];
 
@@ -1013,7 +1075,15 @@ async function executeScriptInProcess(scriptBody: string, vdApi: VdApi): Promise
     cookies: createCookiesApi((vdApi as any).cookieView ?? [], cookieOps),
     variables: {
       get: (key: string) => variablesData[key],
-      set: (key: string, value: any) => { variablesData[key] = value; modifiedVariables[key] = value; },
+      set: (key: string, value: any) => {
+        variablesData[key] = value; modifiedVariables[key] = value;
+        const i = removedVariables.indexOf(key); if (i >= 0) removedVariables.splice(i, 1);
+      },
+      unset: (key: string) => {
+        delete variablesData[key]; delete modifiedVariables[key];
+        if (!removedVariables.includes(key)) removedVariables.push(key);
+      },
+      clear: () => { for (const k of Object.keys(variablesData)) voiden.variables.unset(k); },
     } as any,
     log: (levelOrMessage: any, ...args: any[]) => {
       const normalized = normalizeLevel(levelOrMessage);
@@ -1034,7 +1104,7 @@ async function executeScriptInProcess(scriptBody: string, vdApi: VdApi): Promise
       const sendWithVars = (vdApi.sendRequest as any)?.__sendWithVars;
       let promise: Promise<VdResponse>;
       if (typeof sendWithVars === 'function') {
-        promise = sendWithVars(req, { ...modifiedVariables });
+        promise = sendWithVars(req, { ...modifiedVariables, ...Object.fromEntries(removedVariables.map((k) => [k, null])) });
       } else if (typeof vdApi.sendRequest === 'function') {
         promise = vdApi.sendRequest(req);
       } else {
@@ -1069,9 +1139,7 @@ async function executeScriptInProcess(scriptBody: string, vdApi: VdApi): Promise
     while (pendingCallbacks.size > 0) {
       await Promise.all(Array.from(pendingCallbacks));
     }
-    for (const [key, value] of Object.entries(modifiedVariables)) {
-      try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
-    }
+    await persistVariableChanges(vdApi, modifiedVariables, removedVariables);
     return { success: true, logs, assertions, cancelled, exitCode: 0, modifiedRequest: voiden.request, modifiedResponse: voiden.response, cookieOps };
   } catch (error: any) {
     return { success: false, logs, assertions, error: String(error?.stack || error?.message || error), cancelled, exitCode: 1, modifiedResponse: voiden.response, cookieOps };
@@ -1094,10 +1162,8 @@ async function executePythonScript(scriptBody: string, vdApi: VdApi): Promise<Sc
     if (!result) return { success: false, logs: [], error: 'Python execution bridge unavailable', cancelled: false, exitCode: -1 };
     if (result.error) return { success: false, logs: result.logs || [], assertions: result.assertions || [], error: `Python execution failed: ${result.error}`, cancelled: result.cancelled || false, exitCode: result.exitCode ?? 1 };
 
-    if (result.modifiedVariables && Object.keys(result.modifiedVariables).length > 0) {
-      for (const [key, value] of Object.entries(result.modifiedVariables)) {
-        try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
-      }
+    if (hasVarChanges(result.modifiedVariables, result.removedVariables)) {
+      await persistVariableChanges(vdApi, result.modifiedVariables, result.removedVariables);
     }
     return { success: Boolean(result.success), logs: result.logs || [], assertions: result.assertions || [], error: result.success === false ? 'Python execution failed' : result.error, cancelled: result.cancelled || false, exitCode: result.exitCode ?? (result.success ? 0 : 1), modifiedRequest: result.modifiedRequest, modifiedResponse: result.modifiedResponse, cookieOps: result.cookieOps };
   } catch (error: any) {
@@ -1137,10 +1203,8 @@ async function executeNodeScript(
     if (!result) return { success: false, logs: [], error: 'Node.js execution bridge unavailable', cancelled: false, exitCode: -1 };
     if (result.error) return { success: false, logs: result.logs || [], assertions: result.assertions || [], error: `Script execution failed: ${result.error}`, cancelled: result.cancelled || false, exitCode: result.exitCode ?? 1 };
 
-    if (result.modifiedVariables && Object.keys(result.modifiedVariables).length > 0) {
-      for (const [key, value] of Object.entries(result.modifiedVariables)) {
-        try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
-      }
+    if (hasVarChanges(result.modifiedVariables, result.removedVariables)) {
+      await persistVariableChanges(vdApi, result.modifiedVariables, result.removedVariables);
     }
     return { success: Boolean(result.success), logs: result.logs || [], assertions: result.assertions || [], error: result.success === false ? 'Script execution failed' : result.error, cancelled: result.cancelled || false, exitCode: result.exitCode ?? (result.success ? 0 : 1), modifiedRequest: result.modifiedRequest, modifiedResponse: result.modifiedResponse, cookieOps: result.cookieOps };
   } catch (error: any) {
@@ -1178,16 +1242,14 @@ async function executeShellScript(scriptBody: string, vdApi: VdApi): Promise<Scr
   try {
     const result = await (window as any).electron?.ipc?.invoke(
       'ext:voiden-scripting:script:executeShell',
-      { bashScript, scriptBody },
+      { bashScript, scriptBody, variableKeys: Object.keys(variables) },
     );
 
     if (!result) return { success: false, logs: [], error: 'Shell execution bridge unavailable', cancelled: false, exitCode: -1 };
     if (result.error) return { success: false, logs: result.logs || [], assertions: result.assertions || [], error: result.error, cancelled: result.cancelled || false, exitCode: result.exitCode ?? 1 };
 
-    if (result.modifiedVariables && Object.keys(result.modifiedVariables).length > 0) {
-      for (const [key, value] of Object.entries(result.modifiedVariables)) {
-        try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
-      }
+    if (hasVarChanges(result.modifiedVariables, result.removedVariables)) {
+      await persistVariableChanges(vdApi, result.modifiedVariables, result.removedVariables);
     }
     return { success: Boolean(result.success), logs: result.logs || [], assertions: result.assertions || [], error: result.success === false ? 'Shell execution failed' : result.error, cancelled: result.cancelled || false, exitCode: result.exitCode ?? (result.success ? 0 : 1), modifiedRequest: result.modifiedRequest, modifiedResponse: result.modifiedResponse, cookieOps: result.cookieOps };
   } catch (error: any) {
@@ -1335,10 +1397,7 @@ async function runScript(
         return;
       }
       if (message.type === 'done') {
-        const modifiedVars = (message as any).modifiedVariables || {};
-        for (const [key, value] of Object.entries(modifiedVars)) {
-          try { await vdApi.variables.set(key, value); } catch { /* best effort */ }
-        }
+        await persistVariableChanges(vdApi, (message as any).modifiedVariables, (message as any).removedVariables);
         finish({ success: message.success, logs: message.logs ?? logs, assertions: message.assertions || [], cancelled: message.cancelled, error: message.error, exitCode: message.success ? 0 : 1, modifiedRequest: message.modifiedRequest, modifiedResponse: message.modifiedResponse, cookieOps: (message as any).cookieOps });
       }
     };
