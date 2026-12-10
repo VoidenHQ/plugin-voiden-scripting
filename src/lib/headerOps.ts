@@ -70,7 +70,7 @@ export const headerRemoveSource = `
     if (!req || typeof req !== 'object') return req;
     let current = req.headers;
     const put = function(arr) {
-      if (Array.isArray(arr) && typeof (arr as any).remove !== 'function') {
+      if (Array.isArray(arr) && typeof arr.remove !== 'function') {
         Object.defineProperty(arr, 'remove', {
           value: function(name) {
             const target = String(name).trim().toLowerCase();
