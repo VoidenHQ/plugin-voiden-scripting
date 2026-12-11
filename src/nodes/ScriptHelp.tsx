@@ -10,13 +10,14 @@ export const PreScriptHelp = () => (
       <p className="font-semibold text-comment mt-2">voiden.request (JS / Python)</p>
       <p>voiden.request.url — Read/write URL</p>
       <p>voiden.request.method — Read/write method</p>
-      <p>voiden.request.headers — Accepts object map, single {'{key,value}'}, or array of {'{key,value}'} (push supported)</p>
+      <p>voiden.request.headers — Accepts object map, single {'{key,value}'}, or array of {'{key,value}'} (push supported); .remove(name) deletes a header by name</p>
       <p>voiden.request.body — Read/write body (string payload; stringify objects/JSON)</p>
       <p>voiden.request.queryParams — Accepts object map, single {'{key,value}'}, or array of {'{key,value}'}</p>
       <p>voiden.request.pathParams — Accepts object map, single {'{key,value}'}, or array of {'{key,value}'}</p>
       <p className="font-semibold text-comment mt-2">voiden.env / voiden.variables (JS / Python)</p>
       <p>voiden.env.get(key) — synchronous in all languages</p>
       <p>voiden.variables.get(key) / .set(key, val) — synchronous in all languages</p>
+      <p>voiden.variables.unset(key) / .clear() — remove one / all runtime variables</p>
       <p className="font-semibold text-comment mt-2">Utilities (JS / Python)</p>
       <p>voiden.sendRequest(urlOrOptions, callback?) — JS only: await HTTP/HTTPS request (honors env, proxy, certs)</p>
       <p>voiden.log(message) or voiden.log(level, ...args) — level: log/info/debug/warn/error</p>
@@ -27,6 +28,8 @@ export const PreScriptHelp = () => (
       <p>voiden.log "hello" or voiden.log warn "oops"</p>
       <p>voiden.env.get KEY — prints env value</p>
       <p>voiden.variables.get KEY / voiden.variables.set KEY VALUE</p>
+      <p>voiden.variables.unset KEY / voiden.variables.clear</p>
+      <p>voiden.request.headers.remove NAME — remove a header</p>
       <p>voiden.assert ACTUAL OPERATOR EXPECTED [MESSAGE]</p>
       <p>voiden.cancel</p>
       <p>voiden.request.url — getter; voiden.request.url "https://new.com" — setter</p>
@@ -56,6 +59,7 @@ export const PostScriptHelp = () => (
       <p className="font-semibold text-comment mt-2">voiden.env / voiden.variables (JS / Python)</p>
       <p>voiden.env.get(key) — synchronous in all languages</p>
       <p>voiden.variables.get(key) / .set(key, val) — synchronous in all languages</p>
+      <p>voiden.variables.unset(key) / .clear() — remove one / all runtime variables</p>
       <p className="font-semibold text-comment mt-2">Utilities (JS / Python)</p>
       <p>voiden.sendRequest(urlOrOptions, callback?) — JS only: await HTTP/HTTPS request (honors env, proxy, certs)</p>
       <p>voiden.log(message) or voiden.log(level, ...args) — level: log/info/debug/warn/error</p>
@@ -65,6 +69,7 @@ export const PostScriptHelp = () => (
       <p>voiden.response.status / .statusText / .body / .headers / .time / .size</p>
       <p>voiden.request.url / .method / .body (read-only in post-script)</p>
       <p>voiden.variables.get KEY / voiden.variables.set KEY VALUE</p>
+      <p>voiden.variables.unset KEY / voiden.variables.clear</p>
       <p>voiden.log [level] message / voiden.assert ACTUAL OP EXPECTED [MSG]</p>
       <p className="text-comment mt-1">Also available: $VOIDEN_RESPONSE_STATUS, $VOIDEN_RESPONSE_BODY, etc.</p>
     </div>

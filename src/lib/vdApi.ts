@@ -4,6 +4,7 @@
 
 import { parseCookies } from "@voiden/sdk/shared";
 import type { VdRequest, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from "./types";
+import { attachHeaderRemove } from "./headerOps";
 
 type KeyValueItem = { key: string; value: string; enabled?: boolean };
 
@@ -100,14 +101,14 @@ export function buildVdRequest(requestState: any): VdRequest {
   const queryParams = normalizeToKeyValueArray(requestState.queryParams);
   const pathParams = normalizeToKeyValueArray(requestState.pathParams);
 
-  return {
+  return attachHeaderRemove({
     url: requestState.url || "",
     method: requestState.method || "GET",
     headers,
     body: requestState.body,
     queryParams,
     pathParams,
-  };
+  });
 }
 
 /**
@@ -127,6 +128,12 @@ export function applyVdRequestToState(
   requestState.pathParams = normalizeToKeyValueArray(
     (vdRequest as any).pathParams,
   );
+
+  // Headers the script removed: the sender also leaves out its own default for them.
+  const removedHeaders = (vdRequest as any).removedHeaders;
+  if (Array.isArray(removedHeaders) && removedHeaders.length > 0) {
+    requestState.metadata = { ...(requestState.metadata ?? {}), suppressedHeaders: removedHeaders.map(String) };
+  }
 
   // Request pipeline expects body to be string for normal REST payloads.
   if (vdRequest.body != null && typeof vdRequest.body === "object") {
@@ -219,8 +226,19 @@ export function applyVdResponseToState(
 export function buildVariablesApi(activeEnvKey?: string): {
   get: (key: string) => Promise<any>;
   set: (key: string, value: any) => Promise<void>;
+  unset: (key: string) => Promise<void>;
+  clear: () => Promise<void>;
 } {
-  return {
+  const listKeys = async (): Promise<string[]> => {
+    try {
+      // The variables visible to scripts: the active environment merged over global.
+      const keys = await (typeof window !== 'undefined' ? (window as any) : undefined)?.electron?.variables?.getKeys?.();
+      return Array.isArray(keys) ? keys : [];
+    } catch {
+      return [];
+    }
+  };
+  const api = {
     get: async (key: string): Promise<any> => {
       try {
         const ipcValue = await (typeof window !== 'undefined' ? (window as any) : undefined)?.electron?.variables?.get?.(key);
@@ -264,7 +282,26 @@ export function buildVariablesApi(activeEnvKey?: string): {
         throw error;
       }
     },
+    unset: async (key: string): Promise<void> => {
+      if (key === undefined || key === null) throw new TypeError('voiden.variables.unset(name) needs a variable name');
+      key = String(key);
+      try {
+        const electron = (typeof window !== 'undefined' ? (window as any) : undefined)?.electron;
+        const envKey =
+          activeEnvKey ??
+          (await electron?.variables?.getActiveEnvKey?.());
+        if (envKey) await electron?.variables?.deleteKey?.(key, envKey);
+        if (envKey !== "__global__") await electron?.variables?.deleteKey?.(key, "__global__");
+      } catch (error) {
+        console.error("[voiden-scripting] Error removing variable:", error);
+        throw error;
+      }
+    },
+    clear: async (): Promise<void> => {
+      for (const key of await listKeys()) await api.unset(key);
+    },
   };
+  return api;
 }
 
 /**

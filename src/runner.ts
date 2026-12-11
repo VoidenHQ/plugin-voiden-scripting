@@ -101,6 +101,34 @@ function loadVariables(): Record<string, any> {
   try { return JSON.parse(readFileSync(path, 'utf-8')) } catch { return {} }
 }
 
+// Variables a script removed. The CLI re-reads ~/.voiden/.process.env.json on every
+// request, so a removed key has to be remembered or it would come straight back.
+// Kept per run (keyed by that run's variable map) so a long-lived process, such as the
+// MCP server, does not keep hiding a variable from later runs.
+const removedByRun = new WeakMap<object, Set<string>>()
+
+function currentVariables(cliVarsRef: Record<string, any>): Record<string, any> {
+  const merged = { ...loadVariables(), ...cliVarsRef }
+  // A name captured again after it was removed (runtime-variables block) is back in cliVarsRef.
+  for (const key of removedByRun.get(cliVarsRef) ?? []) if (!(key in cliVarsRef)) delete merged[key]
+  return merged
+}
+
+function applyScriptVariables(
+  cliVarsRef: Record<string, any>,
+  modified?: Record<string, any>,
+  removed?: string[],
+): void {
+  let removedKeys = removedByRun.get(cliVarsRef)
+  if (!removedKeys) removedByRun.set(cliVarsRef, (removedKeys = new Set()))
+  for (const key of Object.keys(modified ?? {})) removedKeys.delete(key)
+  Object.assign(cliVarsRef, modified)
+  for (const key of removed ?? []) {
+    delete cliVarsRef[key]
+    removedKeys.add(key)
+  }
+}
+
 function buildVdRequest(rs: CliRequestState) {
   const toArr = (v: any) => {
     if (Array.isArray(v)) return v
@@ -152,6 +180,11 @@ function applyRequestBack(vdRequest: any, requestState: CliRequestState) {
     return []
   }
   requestState.headers     = norm(vdRequest.headers)
+  // Headers the script removed: the sender also leaves out its own default for them.
+  if (Array.isArray(vdRequest.removedHeaders) && vdRequest.removedHeaders.length > 0) {
+    const meta = (requestState as any).metadata ?? ((requestState as any).metadata = {})
+    meta.suppressedHeaders = vdRequest.removedHeaders.map(String)
+  }
   requestState.queryParams = norm(vdRequest.queryParams)
   requestState.pathParams  = norm(vdRequest.pathParams)
   if (vdRequest.body != null && typeof vdRequest.body === 'object') {
@@ -254,7 +287,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           const cliVarsRef: Record<string, any> = meta._cliVarsRef ?? {}
           const cliEnv: Record<string, string> = meta._cliEnv ?? {}
           const jar: Jar | undefined = meta._cliCookies
-          const variables = { ...loadVariables(), ...cliVarsRef }
+          const variables = currentVariables(cliVarsRef)
           const vdReq = buildVdRequest(ctx.requestState)
 
           const cookieUrl = resolveCookieUrl(vdReq.url, cliEnv, variables)
@@ -278,9 +311,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           }
 
           // Write script variable mutations back into the shared runtime vars map
-          if (result.modifiedVariables) {
-            Object.assign(cliVarsRef, result.modifiedVariables)
-          }
+          applyScriptVariables(cliVarsRef, result.modifiedVariables, result.removedVariables)
 
           // Stash logs and assertions for the post-processing reportEntries hook
           if (!ctx.requestState.metadata) ctx.requestState.metadata = {}
@@ -314,7 +345,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           const cliVarsRef: Record<string, any> = meta._cliVarsRef ?? {}
           const cliEnv: Record<string, string> = meta._cliEnv ?? {}
           const jar: Jar | undefined = meta._cliCookies
-          const variables = { ...loadVariables(), ...cliVarsRef }
+          const variables = currentVariables(cliVarsRef)
           const vdReq = buildVdRequest(ctx.requestState)
           const vdRes = buildVdResponse(ctx.responseState)
 
@@ -339,9 +370,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           }
 
           // Write script variable mutations back into the shared runtime vars map
-          if (result.modifiedVariables) {
-            Object.assign(cliVarsRef, result.modifiedVariables)
-          }
+          applyScriptVariables(cliVarsRef, result.modifiedVariables, result.removedVariables)
 
           rm.postScriptLogs       = result.logs ?? []
           rm.postScriptAssertions = result.assertions ?? []

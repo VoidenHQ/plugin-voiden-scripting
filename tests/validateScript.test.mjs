@@ -271,3 +271,21 @@ test("warns when voiden.sendRequest is used in Python scripts", () => {
   assert.equal(warnings[0].severity, "warning");
   assert.match(warnings[0].message, /only supported in JavaScript/i);
 });
+
+test("accepts voiden.variables.unset / clear and voiden.request.headers.remove", () => {
+  const body = [
+    'voiden.variables.unset("token");',
+    "voiden.variables.clear();",
+    'voiden.request.headers.remove("X-Debug");',
+  ].join("\n");
+  assert.deepEqual(validateScript(body), []);
+});
+
+test("warns on wrong argument counts for unset, clear and remove", () => {
+  const errors = validateScript([
+    "voiden.variables.unset();",
+    'voiden.variables.clear("a");',
+    "voiden.request.headers.remove();",
+  ].join("\n"));
+  assert.deepEqual(lines(errors), [1, 2, 3]);
+});

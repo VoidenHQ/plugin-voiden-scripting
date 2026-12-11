@@ -23,6 +23,8 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import { writeWrapperFile, type WrapperFile } from "./lib/wrapperFile";
+import { applyVarChanges, hasVarChanges, replayVarRows, storedVariables } from "./lib/varOps";
+import { applyHeaderRemoveOps, parseRemovedHeaderNames } from "./lib/headerOps";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -447,6 +449,7 @@ interface ScriptResult {
   modifiedRequest?: any;
   modifiedResponse?: any;
   modifiedVariables?: Record<string, any>;
+  removedVariables?: string[];
   cookieOps?: Array<Record<string, any>>;
 }
 
@@ -486,7 +489,7 @@ export default function createVoidenScriptingMainPlugin(
           }
 
           const projectPath = await ctx.project.getActive(event);
-          const baseVariables = await loadProjectVariables(projectPath);
+          const baseVariables = storedVariables(await loadProjectVariables(projectPath));
           const searchPath = await runtimeSearchPath();
 
           let wrapper: WrapperFile;
@@ -637,9 +640,9 @@ export default function createVoidenScriptingMainPlugin(
                   const lines = stdout.split(/\r?\n/).filter((l) => l.trim());
                   const result = JSON.parse(lines[lines.length - 1] || stdout) as ScriptResult;
                   result.exitCode = result.success === false && exitCode === 0 ? 1 : exitCode;
-                  if (result.modifiedVariables && Object.keys(result.modifiedVariables).length > 0) {
+                  if (hasVarChanges(result.modifiedVariables, result.removedVariables)) {
                     const current = await loadProjectVariables(projectPath);
-                    await persistProjectVariables(projectPath, { ...current, ...result.modifiedVariables });
+                    await persistProjectVariables(projectPath, applyVarChanges(current, result.modifiedVariables, result.removedVariables));
                   }
                   resolve(result);
                 } catch {
@@ -728,7 +731,7 @@ export default function createVoidenScriptingMainPlugin(
           }
 
           const projectPath = await ctx.project.getActive(event);
-          const baseVariables = await loadProjectVariables(projectPath);
+          const baseVariables = storedVariables(await loadProjectVariables(projectPath));
           const mergedPayload = {
             ...payload,
             variables: { ...baseVariables, ...(payload.variables || {}) },
@@ -762,9 +765,9 @@ export default function createVoidenScriptingMainPlugin(
                 const lines = stdout.split(/\r?\n/).filter((l) => l.trim());
                 const result = JSON.parse(lines[lines.length - 1] || stdout) as ScriptResult;
                 result.exitCode = result.success === false && exitCode === 0 ? 1 : exitCode;
-                if (result.modifiedVariables && Object.keys(result.modifiedVariables).length > 0) {
+                if (hasVarChanges(result.modifiedVariables, result.removedVariables)) {
                   const current = await loadProjectVariables(projectPath);
-                  await persistProjectVariables(projectPath, { ...current, ...result.modifiedVariables });
+                  await persistProjectVariables(projectPath, applyVarChanges(current, result.modifiedVariables, result.removedVariables));
                 }
                 resolve(result);
               } catch {
@@ -893,8 +896,10 @@ export default function createVoidenScriptingMainPlugin(
                 expectedValue: row[3] || "",
               }));
 
-              const modifiedVariables: Record<string, any> = {};
-              varRows.forEach((row) => { if (row[0]) modifiedVariables[row[0]] = row[1] || ""; });
+              const { modified: modifiedVariables, removed: removedVariables } = replayVarRows(varRows, {
+                ...storedVariables(await loadProjectVariables(projectPath)),
+                ...Object.fromEntries((Array.isArray(payload.variableKeys) ? payload.variableKeys : []).map((k: string) => [k, true])),
+              });
 
               const reqMap: Record<string, string> = {};
               reqRows.forEach((row) => { if (row[0]) reqMap[row[0]] = row[1] || ""; });
@@ -903,9 +908,12 @@ export default function createVoidenScriptingMainPlugin(
                     url: reqMap["url"] || "",
                     method: reqMap["method"] || "GET",
                     body: reqMap["body"] ?? undefined,
-                    headers: safeJson(reqMap["headers"], []),
+                    headers: applyHeaderRemoveOps(safeJson(reqMap["headers"], []), reqMap["headersRemove"] || ""),
                     queryParams: safeJson(reqMap["queryParams"], []),
                     pathParams: safeJson(reqMap["pathParams"], []),
+                    ...(parseRemovedHeaderNames(reqMap["headersGone"] || "").length
+                      ? { removedHeaders: parseRemovedHeaderNames(reqMap["headersGone"] || "") }
+                      : {}),
                   }
                 : undefined;
 
@@ -919,9 +927,9 @@ export default function createVoidenScriptingMainPlugin(
                   }
                 : undefined;
 
-              if (modifiedVariables && Object.keys(modifiedVariables).length > 0) {
+              if (hasVarChanges(modifiedVariables, removedVariables)) {
                 const current = await loadProjectVariables(projectPath);
-                await persistProjectVariables(projectPath, { ...current, ...modifiedVariables });
+                await persistProjectVariables(projectPath, applyVarChanges(current, modifiedVariables, removedVariables));
               }
 
               cleanup();
@@ -934,6 +942,7 @@ export default function createVoidenScriptingMainPlugin(
                 modifiedRequest,
                 modifiedResponse,
                 modifiedVariables,
+                removedVariables,
                 cookieOps,
               });
             });

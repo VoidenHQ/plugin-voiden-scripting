@@ -211,6 +211,15 @@ fi
 |---|---|
 | `voiden.variables.get(key)` | Read a runtime variable |
 | `voiden.variables.set(key, value)` | Write a runtime variable (persisted to `.voiden/.process.env.json`) |
+| `voiden.variables.unset(key)` | Remove one runtime variable. Does nothing if it doesn't exist |
+| `voiden.variables.clear()` | Remove **all** runtime variables. Environment files are not touched |
+
+Notes on removing variables:
+
+- `clear()` removes the runtime variables the script can see (the active environment's variables plus global). It never edits environment files and never touches other environments' variables.
+- If a name exists in both the global scope and the active environment, `unset` removes it from both. Otherwise the global value would reappear.
+- A removed variable stays removed for later requests. A request that still uses `{{process.name}}` is not sent and stops with an "unresolved runtime variable" error.
+- Timing: a `{{process.name}}` already used in the *same* request's URL or headers is filled in before the pre-request script runs, so unsetting (or overwriting) that variable in the script only takes effect from the next request.
 
 ### `voiden.log`
 
@@ -259,6 +268,9 @@ voiden.cancel     // Shell
 | Get env | `voiden.env.get("KEY")` | `voiden.env.get("KEY")` | `$(voiden.env.get "KEY")` |
 | Get variable | `voiden.variables.get("k")` | `voiden.variables.get("k")` | `$(voiden.variables.get "k")` |
 | Set variable | `voiden.variables.set("k", v)` | `voiden.variables.set("k", v)` | `voiden.variables.set "k" "v"` |
+| Remove variable | `voiden.variables.unset("k")` | `voiden.variables.unset("k")` | `voiden.variables.unset "k"` |
+| Remove all variables | `voiden.variables.clear()` | `voiden.variables.clear()` | `voiden.variables.clear` |
+| Remove header | `voiden.request.headers.remove("X")` | `voiden.request.headers.remove("X")` | `voiden.request.headers.remove "X"` |
 | Log | `voiden.log("msg")` | `voiden.log("msg")` | `voiden.log "msg"` |
 | Assert | `voiden.assert(a, op, b)` | `voiden.assert_(a, op, b)` | `voiden.assert "$a" "op" "$b"` |
 | Cancel | `voiden.cancel()` | `voiden.cancel()` | `voiden.cancel` |
@@ -268,6 +280,7 @@ voiden.cancel     // Shell
 ## Notes
 
 - **Variables** persist between requests. Use them to pass data across scripts (e.g. save an auth token in a login script, read it in subsequent requests).
+- **Removing headers** takes a header out of the request. It also works for the headers the app adds by itself, such as `User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding` and the `Content-Type` that comes from the body. The HTTP client fills in `User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding` and `Sec-Fetch-Mode` on its own when they are missing, so those are sent with an empty value instead of being left out. Cookies from the cookie jar are not affected: use `cookie_jar: false` for those. If the script adds the header again after removing it, the new header is sent.
 - **Environment** values come from the active environment selected in the sidebar. They are read-only from scripts.
 - **Pre-scripts** run before the HTTP request is sent. Modifications to `voiden.request.*` affect the outgoing request.
 - **Post-scripts** run after the response is received. `voiden.response.*` is available; `voiden.request.*` is read-only.
