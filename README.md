@@ -280,6 +280,7 @@ voiden.cancel     // Shell
 ## Notes
 
 - **Variables** persist between requests. Use them to pass data across scripts (e.g. save an auth token in a login script, read it in subsequent requests).
+- **Removing headers** works on the headers the request has when the script runs (the ones you wrote or linked, plus any a script added). Headers the app adds itself after the script, such as `User-Agent`, `Accept`, `Accept-Language`, a `Content-Type` that comes from the body, and cookies from the cookie jar, are not in that list, so `remove` cannot take them out. To keep cookies off a request, use `cookie_jar: false`.
 - **Environment** values come from the active environment selected in the sidebar. They are read-only from scripts.
 - **Pre-scripts** run before the HTTP request is sent. Modifications to `voiden.request.*` affect the outgoing request.
 - **Post-scripts** run after the response is received. `voiden.response.*` is available; `voiden.request.*` is read-only.

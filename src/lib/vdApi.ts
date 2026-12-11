@@ -277,6 +277,8 @@ export function buildVariablesApi(activeEnvKey?: string): {
       }
     },
     unset: async (key: string): Promise<void> => {
+      if (key === undefined || key === null) throw new TypeError('voiden.variables.unset(name) needs a variable name');
+      key = String(key);
       try {
         const electron = (typeof window !== 'undefined' ? (window as any) : undefined)?.electron;
         const envKey =

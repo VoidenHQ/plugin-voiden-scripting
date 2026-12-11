@@ -247,9 +247,11 @@ export const workerSource = `
           get: function(key) { return _variablesData[key]; },
           set: function(key, value) {
             _variablesData[key] = value; _modifiedVariables[key] = value;
-            const i = _removedVariables.indexOf(key); if (i >= 0) _removedVariables.splice(i, 1);
+            const i = _removedVariables.indexOf(String(key)); if (i >= 0) _removedVariables.splice(i, 1);
           },
           unset: function(key) {
+            if (key === undefined || key === null) throw new TypeError('voiden.variables.unset(name) needs a variable name');
+            key = String(key);
             delete _variablesData[key]; delete _modifiedVariables[key];
             if (_removedVariables.indexOf(key) < 0) _removedVariables.push(key);
           },
@@ -565,8 +567,10 @@ def main():
             serialized = _serialize(value)
             variables_data[key] = serialized
             modified_variables[key] = serialized
-            if key in removed_variables: removed_variables.remove(key)
+            if str(key) in removed_variables: removed_variables.remove(str(key))
         def unset(self, key):
+            if key is None: raise TypeError('voiden.variables.unset(name) needs a variable name')
+            key = str(key)
             variables_data.pop(key, None)
             modified_variables.pop(key, None)
             if key not in removed_variables: removed_variables.append(key)
@@ -1077,9 +1081,11 @@ async function executeScriptInProcess(scriptBody: string, vdApi: VdApi): Promise
       get: (key: string) => variablesData[key],
       set: (key: string, value: any) => {
         variablesData[key] = value; modifiedVariables[key] = value;
-        const i = removedVariables.indexOf(key); if (i >= 0) removedVariables.splice(i, 1);
+        const i = removedVariables.indexOf(String(key)); if (i >= 0) removedVariables.splice(i, 1);
       },
       unset: (key: string) => {
+        if (key === undefined || key === null) throw new TypeError('voiden.variables.unset(name) needs a variable name');
+        key = String(key);
         delete variablesData[key]; delete modifiedVariables[key];
         if (!removedVariables.includes(key)) removedVariables.push(key);
       },

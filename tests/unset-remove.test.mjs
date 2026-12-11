@@ -124,6 +124,27 @@ for (const [name, language, useWorker] of runtimes) {
   });
 }
 
+for (const [name, language, useWorker] of runtimes.filter(([, l]) => l !== "shell")) {
+  const none = language === "python" ? "None" : "null";
+  test(`voiden.variables.unset without a name is an error, not a removal of "${none}" in ${name}`, async () => {
+    const script = language === "python" ? "voiden.variables.unset(None)" : "voiden.variables.unset(null)";
+    const result = await executeHeadlessScript(script, language, { url: "https://x.test", headers: [] }, null, {}, { null: "keep", None: "keep" }, useWorker);
+    assert.equal(result.success, false);
+    assert.match(result.error ?? "", /needs a variable name/);
+    assert.deepEqual(result.removedVariables ?? [], []);
+  });
+
+  test(`voiden.variables unset(5) then set("5") keeps the new value in ${name}`, async () => {
+    const script = language === "python"
+      ? `voiden.variables.unset(5)\nvoiden.variables.set("5", "new")`
+      : `voiden.variables.unset(5); voiden.variables.set("5", "new")`;
+    const result = await executeHeadlessScript(script, language, { url: "https://x.test", headers: [] }, null, {}, { "5": "old" }, useWorker);
+    assert.equal(result.error, undefined);
+    assert.deepEqual(result.modifiedVariables, { "5": "new" });
+    assert.deepEqual(result.removedVariables ?? [], []);
+  });
+}
+
 // ── headers.remove ───────────────────────────────────────────────────────────
 
 const headerList = () => [

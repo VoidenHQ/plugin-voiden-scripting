@@ -383,9 +383,11 @@ async function executeJs(
       get: (key: string) => localVars[key],
       set: (key: string, value: any) => {
         localVars[key] = value; modifiedVariables[key] = value
-        const i = removedVariables.indexOf(key); if (i >= 0) removedVariables.splice(i, 1)
+        const i = removedVariables.indexOf(String(key)); if (i >= 0) removedVariables.splice(i, 1)
       },
       unset: (key: string) => {
+        if (key === undefined || key === null) throw new TypeError('voiden.variables.unset(name) needs a variable name')
+        key = String(key)
         delete localVars[key]; delete modifiedVariables[key]
         if (!removedVariables.includes(key)) removedVariables.push(key)
       },
