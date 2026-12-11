@@ -16,6 +16,8 @@ export interface VdRequest {
   body: any;
   queryParams: VdKeyValueCollection;
   pathParams: VdKeyValueCollection;
+  /** Lower-case names removed with `headers.remove()`, so the sender also leaves out its own default for them. */
+  removedHeaders?: string[];
 }
 
 /** HTTP response exposed to scripts as `voiden.response` or returned by `voiden.sendRequest()`. */

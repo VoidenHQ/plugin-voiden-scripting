@@ -199,6 +199,40 @@ for (const [name, language, useWorker] of runtimes) {
   });
 }
 
+// A removed name is passed on (lower case) so the sender can also leave out the default header
+// it would add itself, e.g. User-Agent, which is never in the request's own header list.
+const defaultHeaderScripts = {
+  javascript: `voiden.request.headers.remove("User-Agent"); voiden.request.headers.remove("ACCEPT")`,
+  python: `voiden.request.headers.remove("User-Agent")
+voiden.request.headers.remove("ACCEPT")`,
+  shell: `voiden.request.headers.remove User-Agent
+voiden.request.headers.remove ACCEPT`,
+};
+
+for (const [name, language, useWorker] of runtimes) {
+  const run = (script) =>
+    executeHeadlessScript(script, language, { url: "https://x.test", method: "GET", headers: headerList() }, null, {}, {}, useWorker);
+
+  test(`headers.remove reports the removed names, even for headers the request does not have, in ${name}`, { skip: skip(language) }, async () => {
+    const result = await run(defaultHeaderScripts[language]);
+    assert.equal(result.error, undefined);
+    assert.deepEqual(sorted(result.modifiedRequest.removedHeaders), ["accept", "user-agent"]);
+    assert.deepEqual(keys(result.modifiedRequest.headers), ["X-Token", "x-token"]);
+  });
+
+  test(`headers.remove reports nothing when no header was removed in ${name}`, { skip: skip(language) }, async () => {
+    const result = await run(language === "shell" ? "voiden.log hi" : "voiden.log('hi')");
+    assert.equal(result.modifiedRequest.removedHeaders, undefined);
+  });
+}
+
+test("a shell script that replaces the header list still reports earlier removals", { skip: skip("shell") }, async () => {
+  const result = await executeHeadlessScript(
+    "voiden.request.headers.remove User-Agent\nvoiden.request.headers X-New 1",
+    "shell", { url: "https://x.test", method: "GET", headers: headerList() }, null, {}, {}, false);
+  assert.deepEqual(result.modifiedRequest.removedHeaders, ["user-agent"]);
+});
+
 test("headers.remove still works after the script replaces the headers (JavaScript)", async () => {
   const result = await executeHeadlessScript(
     `voiden.request.headers = [{ key: "A", value: "1" }, { key: "B", value: "2" }]; voiden.request.headers.remove("a")`,

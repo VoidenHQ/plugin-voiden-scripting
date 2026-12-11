@@ -180,6 +180,11 @@ function applyRequestBack(vdRequest: any, requestState: CliRequestState) {
     return []
   }
   requestState.headers     = norm(vdRequest.headers)
+  // Headers the script removed: the sender also leaves out its own default for them.
+  if (Array.isArray(vdRequest.removedHeaders) && vdRequest.removedHeaders.length > 0) {
+    const meta = (requestState as any).metadata ?? ((requestState as any).metadata = {})
+    meta.suppressedHeaders = vdRequest.removedHeaders.map(String)
+  }
   requestState.queryParams = norm(vdRequest.queryParams)
   requestState.pathParams  = norm(vdRequest.pathParams)
   if (vdRequest.body != null && typeof vdRequest.body === 'object') {

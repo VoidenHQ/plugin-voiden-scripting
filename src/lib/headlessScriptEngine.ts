@@ -23,7 +23,7 @@ import { tmpdir, homedir } from 'os'
 import { workerSource, nodeHostWrapperSource, pythonWrapperSource, buildBashScript } from './scriptEngine.js'
 import { writeWrapperFile } from './wrapperFile.js'
 import { replayVarRows } from './varOps.js'
-import { attachHeaderRemove, applyHeaderRemoveOps } from './headerOps.js'
+import { attachHeaderRemove, applyHeaderRemoveOps, parseRemovedHeaderNames } from './headerOps.js'
 import { createCookiesApi, type ScriptCookie, type ScriptCookieOp } from './cookies.js'
 import type { ScriptExecutionResult, ScriptLog, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types.js'
 
@@ -761,6 +761,7 @@ function readTsvRequest(file: string, original: any): any {
   if (!existsSync(file)) return original
   const result: Record<string, any> = { ...original }
   let headersRemove = ''
+  let headersGone = ''
   readFileSync(file, 'utf-8').split('\n').filter(Boolean).forEach(line => {
     const [b64k, b64v] = line.split('\t')
     const key = b64d(b64k)
@@ -768,6 +769,8 @@ function readTsvRequest(file: string, original: any): any {
     if (!key) return
     if (key === 'headersRemove') {
       headersRemove = val
+    } else if (key === 'headersGone') {
+      headersGone = val
     } else if (['headers', 'queryParams', 'pathParams'].includes(key)) {
       try { result[key] = JSON.parse(val) } catch { result[key] = val }
     } else {
@@ -775,6 +778,8 @@ function readTsvRequest(file: string, original: any): any {
     }
   })
   if (headersRemove) result.headers = applyHeaderRemoveOps(result.headers, headersRemove)
+  const gone = parseRemovedHeaderNames(headersGone)
+  if (gone.length) result.removedHeaders = gone
   return result
 }
 

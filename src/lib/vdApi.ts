@@ -129,6 +129,12 @@ export function applyVdRequestToState(
     (vdRequest as any).pathParams,
   );
 
+  // Headers the script removed: the sender also leaves out its own default for them.
+  const removedHeaders = (vdRequest as any).removedHeaders;
+  if (Array.isArray(removedHeaders) && removedHeaders.length > 0) {
+    requestState.metadata = { ...(requestState.metadata ?? {}), suppressedHeaders: removedHeaders.map(String) };
+  }
+
   // Request pipeline expects body to be string for normal REST payloads.
   if (vdRequest.body != null && typeof vdRequest.body === "object") {
     try {

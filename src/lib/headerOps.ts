@@ -41,13 +41,38 @@ export function applyHeaderRemoveOps(headers: any, ops: string): any {
   return headers.filter((_: any, i: number) => !gone.has(i));
 }
 
+/**
+ * Remember a removed header name on the request (`removedHeaders`, lower case). The sender adds
+ * headers of its own after the script has run (User-Agent, Accept, ...) and uses this list to
+ * leave out the ones the script removed.
+ */
+export function rememberRemovedHeader(req: any, name: any): void {
+  const target = String(name ?? '').trim().toLowerCase();
+  if (!target || !req || typeof req !== 'object') return;
+  if (!Array.isArray(req.removedHeaders)) req.removedHeaders = [];
+  if (!req.removedHeaders.includes(target)) req.removedHeaders.push(target);
+}
+
+/** Names from the shell's `headersGone` row: base64 names separated by commas, as lower-case text. */
+export function parseRemovedHeaderNames(spec: string): string[] {
+  const names: string[] = [];
+  for (const part of String(spec || '').split(',').filter(Boolean)) {
+    const name = Buffer.from(part, 'base64').toString('utf-8').trim().toLowerCase();
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 export function attachHeaderRemove(req: any): any {
   if (!req || typeof req !== 'object') return req;
   let current = req.headers;
   const put = (arr: any) => {
     if (Array.isArray(arr) && typeof (arr as any).remove !== 'function') {
       Object.defineProperty(arr, 'remove', {
-        value: (name: string) => removeHeaderEntries(arr, name),
+        value: (name: string) => {
+          removeHeaderEntries(arr, name);
+          rememberRemovedHeader(req, name);
+        },
         enumerable: false,
         configurable: true,
       });
@@ -77,6 +102,10 @@ export const headerRemoveSource = `
             for (let i = arr.length - 1; i >= 0; i--) {
               const h = arr[i];
               if (h && typeof h.key === 'string' && h.key.trim().toLowerCase() === target) arr.splice(i, 1);
+            }
+            if (target) {
+              if (!Array.isArray(req.removedHeaders)) req.removedHeaders = [];
+              if (req.removedHeaders.indexOf(target) < 0) req.removedHeaders.push(target);
             }
           },
           enumerable: false,

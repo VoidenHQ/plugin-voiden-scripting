@@ -278,7 +278,7 @@ voiden.cancel
 | `voiden.request.method` | `string` | HTTP method — read/write |
 | `voiden.request.headers` | `{key,value,enabled?}[]` | Headers — assign `{key,value}`, `[{key,value},…]`, or a `{Name:val}` map to replace all |
 | `voiden.request.headers.push({key, value, enabled?})` | — | Append one header without replacing existing |
-| `voiden.request.headers.remove(name)` | — | Remove every header with this name (case-insensitive). No-op if absent. Only headers the request has when the script runs: ones the app adds afterwards (`User-Agent`, `Accept`, `Content-Type` from the body, jar cookies) cannot be removed |
+| `voiden.request.headers.remove(name)` | — | Remove every header with this name (case-insensitive). No-op if absent. Also removes the headers the app adds itself (`User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding`, `Content-Type` from the body); the client re-adds `User-Agent`, `Accept`, `Accept-Language`, `Accept-Encoding` and `Sec-Fetch-Mode` on its own, so those go out empty. Jar cookies are controlled with `cookie_jar: false` |
 | `voiden.request.body` | `any` | Body — read/write; must be a string for REST |
 | `voiden.request.queryParams` | `{key,value,enabled?}[]` | Query params — assign to replace all |
 | `voiden.request.queryParams.push({key, value, enabled?})` | — | Append one query param |

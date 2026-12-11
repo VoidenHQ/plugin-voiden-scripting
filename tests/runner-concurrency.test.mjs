@@ -111,3 +111,12 @@ test("a removed variable shows again once a runtime-variables block captures a n
   assert.deepEqual(logsOf(again), ["token=undefined"]);
   assert.equal("token" in vars, false);
 });
+
+test("headers a script removed are handed to the sender as suppressedHeaders", async () => {
+  const ctx = makeRequest(docWith('voiden.request.headers.remove("User-Agent"); voiden.request.headers.remove("X-Own")'));
+  ctx.requestState.headers = [{ key: "X-Own", value: "1", enabled: true }, { key: "X-Keep", value: "2", enabled: true }];
+  await hooks["pre-processing"](ctx);
+  await hooks["pre-send"](ctx);
+  assert.deepEqual(ctx.requestState.headers.map((h) => h.key), ["X-Keep"]);
+  assert.deepEqual(ctx.requestState.metadata.suppressedHeaders, ["user-agent", "x-own"]);
+});

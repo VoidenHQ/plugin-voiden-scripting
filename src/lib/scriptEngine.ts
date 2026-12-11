@@ -462,6 +462,7 @@ def main():
     cancelled = False
     modified_variables = {}
     removed_variables = []
+    removed_headers = []
     cookie_ops = []
 
     class _List:
@@ -498,6 +499,7 @@ def main():
                 key = getattr(item, "key", None) if not isinstance(item, dict) else item.get("key")
                 return isinstance(key, str) and key.strip().lower() == target
             self._items = [item for item in self._items if not _matches(item)]
+            if target and target not in removed_headers: removed_headers.append(target)
 
         def append(self, value): self._items.append(_wrap(value))
         def extend(self, values):
@@ -705,6 +707,7 @@ def main():
         exec(script_body, {"voiden": voiden, "vd": voiden, "__builtins__": __builtins__})
 
         mod_request = _extract(voiden.request, ["url", "method", "headers", "body", "queryParams", "pathParams"])
+        if removed_headers: mod_request["removedHeaders"] = list(removed_headers)
         mod_response = None
         if voiden.response is not None:
             candidate_response = _extract(voiden.response, ["status", "statusText", "headers", "body", "time", "size"])
@@ -942,7 +945,8 @@ export function buildBashScript(params: {
     '# headers.remove: each call records the name and a snapshot of the header list. The host',
     '# replays them after the script ends, so a header pushed after a remove is kept.',
     '_VD_HDR_OPS=""',
-    'voiden.request.headers.remove() { _VD_HDR_OPS="${_VD_HDR_OPS}$(_vd_b64 "$1"):$(_vd_b64 "$VOIDEN_REQUEST_HEADERS"),"; }',
+    '_VD_HDR_GONE=""',
+    'voiden.request.headers.remove() { _VD_HDR_OPS="${_VD_HDR_OPS}$(_vd_b64 "$1"):$(_vd_b64 "$VOIDEN_REQUEST_HEADERS"),"; _VD_HDR_GONE="${_VD_HDR_GONE}$(_vd_b64 "$1"),"; }',
     'voiden.request.queryParams.push() { _vd_push_kv VOIDEN_REQUEST_QUERY_PARAMS "$1" "$2"; }',
     'voiden.request.pathParams.push()  { _vd_push_kv VOIDEN_REQUEST_PATH_PARAMS "$1" "$2"; }',
     '# response getters and writable setters (status, statusText, body)',
@@ -1004,6 +1008,7 @@ export function buildBashScript(params: {
     'printf "%s\\t%s\\n" "$(_vd_b64 "body")"        "$(_vd_b64 "$VOIDEN_REQUEST_BODY")"         >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "headers")"     "$(_vd_b64 "$VOIDEN_REQUEST_HEADERS")"      >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "headersRemove")" "$(_vd_b64 "$_VD_HDR_OPS")"          >> "$_VD_REQUEST_FILE"',
+    'printf "%s\\t%s\\n" "$(_vd_b64 "headersGone")"   "$(_vd_b64 "$_VD_HDR_GONE")"         >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "queryParams")" "$(_vd_b64 "$VOIDEN_REQUEST_QUERY_PARAMS")" >> "$_VD_REQUEST_FILE"',
     'printf "%s\\t%s\\n" "$(_vd_b64 "pathParams")"  "$(_vd_b64 "$VOIDEN_REQUEST_PATH_PARAMS")"  >> "$_VD_REQUEST_FILE"',
     '# Write modified response fields (only when a response exists)',

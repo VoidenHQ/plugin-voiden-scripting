@@ -24,7 +24,7 @@ import path from "node:path";
 import os from "node:os";
 import { writeWrapperFile, type WrapperFile } from "./lib/wrapperFile";
 import { applyVarChanges, hasVarChanges, replayVarRows, storedVariables } from "./lib/varOps";
-import { applyHeaderRemoveOps } from "./lib/headerOps";
+import { applyHeaderRemoveOps, parseRemovedHeaderNames } from "./lib/headerOps";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -911,6 +911,9 @@ export default function createVoidenScriptingMainPlugin(
                     headers: applyHeaderRemoveOps(safeJson(reqMap["headers"], []), reqMap["headersRemove"] || ""),
                     queryParams: safeJson(reqMap["queryParams"], []),
                     pathParams: safeJson(reqMap["pathParams"], []),
+                    ...(parseRemovedHeaderNames(reqMap["headersGone"] || "").length
+                      ? { removedHeaders: parseRemovedHeaderNames(reqMap["headersGone"] || "") }
+                      : {}),
                   }
                 : undefined;
 
