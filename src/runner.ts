@@ -109,7 +109,8 @@ const removedByRun = new WeakMap<object, Set<string>>()
 
 function currentVariables(cliVarsRef: Record<string, any>): Record<string, any> {
   const merged = { ...loadVariables(), ...cliVarsRef }
-  for (const key of removedByRun.get(cliVarsRef) ?? []) delete merged[key]
+  // A name captured again after it was removed (runtime-variables block) is back in cliVarsRef.
+  for (const key of removedByRun.get(cliVarsRef) ?? []) if (!(key in cliVarsRef)) delete merged[key]
   return merged
 }
 

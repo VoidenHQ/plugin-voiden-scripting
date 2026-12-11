@@ -9,6 +9,9 @@ import { build } from "esbuild";
 
 const folder = await mkdtemp(path.join(os.tmpdir(), "voiden-runner-test-"));
 after(() => rm(folder, { recursive: true, force: true }));
+// The runner reads ~/.voiden/.process.env.json; keep these tests off the real one.
+process.env.HOME = folder;
+process.env.USERPROFILE = folder;
 
 const outfile = path.join(folder, "runner.mjs");
 await build({
@@ -72,4 +75,39 @@ test("post-request scripts and logs stay with their own request", async () => {
   const messages = (ctx) => (ctx.responseState.metadata.reportEntries ?? []).map((e) => e.message);
   assert.deepEqual(messages(a), ["post A"]);
   assert.deepEqual(messages(b), []);
+});
+
+// The runner re-reads the saved variables file for every request, so a name a script removed
+// is remembered and hidden. A new value for that name must show again: a runtime-variables
+// block writes straight into the run's variable map, bypassing the script's own set().
+test("a removed variable shows again once a runtime-variables block captures a new value", async () => {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  await mkdir(path.join(folder, ".voiden"), { recursive: true });
+  await writeFile(path.join(folder, ".voiden", ".process.env.json"), JSON.stringify({ token: "from-disk" }));
+
+  const vars = {};
+  const unsetter = makeRequest(docWith('voiden.variables.unset("token")'), vars);
+  await hooks["pre-processing"](unsetter);
+  await hooks["pre-send"](unsetter);
+  assert.equal("token" in vars, false);
+
+  // Still hidden, even though the saved file has it.
+  const hidden = makeRequest(docWith('voiden.log("token=" + voiden.variables.get("token"))'), vars);
+  await hooks["pre-processing"](hidden);
+  await hooks["pre-send"](hidden);
+  assert.deepEqual(logsOf(hidden), ["token=undefined"]);
+
+  // What the runner does after a response: capture a value into the shared map.
+  vars.token = "captured";
+  const reader = makeRequest(docWith('voiden.log("token=" + voiden.variables.get("token"))'), vars);
+  await hooks["pre-processing"](reader);
+  await hooks["pre-send"](reader);
+  assert.deepEqual(logsOf(reader), ["token=captured"]);
+
+  // Removing the captured value hides it again.
+  const again = makeRequest(docWith('voiden.variables.unset("token"); voiden.log("token=" + voiden.variables.get("token"))'), vars);
+  await hooks["pre-processing"](again);
+  await hooks["pre-send"](again);
+  assert.deepEqual(logsOf(again), ["token=undefined"]);
+  assert.equal("token" in vars, false);
 });
