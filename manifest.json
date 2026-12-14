@@ -1,8 +1,8 @@
 {
   "id": "voiden-scripting",
   "name": "Voiden Scripting",
-  "version": "1.1.11",
-  "voidenVersion": ">=2.0.0",
+  "version": "1.2.0",
+  "voidenVersion": ">=2.5.1",
   "description": "Pre-request and post-response JavaScript scripting for API requests with vd API access",
   "author": "Voiden Team",
   "priority": 25,
@@ -58,7 +58,11 @@
     "voiden.variables.get/set for Voiden runtime variable access",
     "Request body should be string payload (stringify JSON/object values before sending)",
     "voiden.log() for script output logging",
-    "voiden.assert(condition, message) for script-based assertions",
+    "voiden.assert(actual, operator, expected, message) for script-based assertions",
+    "voiden.sendRequest() to send HTTP requests from a script",
+    "voiden.cookies to read the cookie jar",
+    "voiden.variables.unset/clear to remove runtime variables",
+    "voiden.request.headers.remove() to drop headers, including ones the app adds",
     "voiden.cancel() to cancel request from pre-script",
     "CodeMirror JavaScript editor with syntax highlighting"
   ]

@@ -1,5 +1,25 @@
 [
   {
+    "version": "v1.2.0",
+    "date": "14/12/2026",
+    "title": "voiden.sendRequest(), Cookies and Header Removal",
+    "changes": {
+      "Added": [
+        "voiden.sendRequest() to send HTTP requests from a script, in the app and the runner",
+        "voiden.cookies to read the cookie jar from a script",
+        "voiden.variables.unset() and clear() to remove runtime variables",
+        "voiden.request.headers.remove() can drop headers the app adds by itself",
+        "Script sub-requests skip the cookie jar when the request sets cookie_jar: false"
+      ],
+      "Fixed": [
+        "Parallel runs use each request's own script, env and cookie jar",
+        "A removed variable shows again when a run captures a new value",
+        "unset() without a name is rejected, and numeric names are treated as strings",
+        "mcp-stdio no longer gets plugin warnings on stdout"
+      ]
+    }
+  },
+  {
     "version": "v1.1.11",
     "date": "23/09/2026",
     "title": "Catch Non-Async 'await' Before the Script Runs",
