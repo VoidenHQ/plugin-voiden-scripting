@@ -1,5 +1,15 @@
 [
   {
+    "version": "v1.2.1",
+    "date": "21/12/2026",
+    "title": "Fix: Script Variables Saved Twice",
+    "changes": {
+      "Fixed": [
+        "Variables set in a script no longer stop captured variables from resolving in later requests."
+      ]
+    }
+  },
+  {
     "version": "v1.2.0",
     "date": "14/12/2026",
     "title": "voiden.sendRequest(), Cookies and Header Removal",
