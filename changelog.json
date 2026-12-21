@@ -1,5 +1,18 @@
 [
   {
+    "version": "v1.3.0",
+    "date": "21/12/2026",
+    "title": "Read the Current Data Row in Scripts",
+    "changes": {
+      "Added": [
+        "voiden.iteration to read the current data row in JavaScript, Python and shell scripts during CLI data runs — contributed by [@davinderghatore](https://github.com/davinderghatore)"
+      ],
+      "Fixed": [
+        "Python scripts on Windows read accented letters, emoji and other non-English text correctly."
+      ]
+    }
+  },
+  {
     "version": "v1.2.1",
     "date": "21/12/2026",
     "title": "Fix: Script Variables Saved Twice",
