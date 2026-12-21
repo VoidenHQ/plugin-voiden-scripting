@@ -456,7 +456,7 @@ import sys, json
 import traceback
 
 def main():
-    input_data = json.loads(sys.stdin.read())
+    input_data = json.loads(sys.stdin.buffer.read().decode("utf-8"))  # Windows defaults to a legacy code page
 
     script_body = input_data["scriptBody"]
 
