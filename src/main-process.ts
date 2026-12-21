@@ -23,7 +23,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import { writeWrapperFile, type WrapperFile } from "./lib/wrapperFile";
-import { applyVarChanges, hasVarChanges, replayVarRows, storedVariables } from "./lib/varOps";
+import { replayVarRows, storedVariables, withoutTopLevelCopies } from "./lib/varOps";
 import { applyHeaderRemoveOps, parseRemovedHeaderNames } from "./lib/headerOps";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -277,16 +277,24 @@ async function loadProjectVariables(projectPath: string | null | undefined): Pro
   } catch { return {}; }
 }
 
-async function persistProjectVariables(
+/**
+ * The renderer saves a script's variable changes in the active environment's scope. Only the
+ * top-level copies that earlier versions wrote are cleaned up here, so they can't go stale.
+ */
+async function removeTopLevelCopies(
   projectPath: string | null | undefined,
-  next: Record<string, any>,
+  modified?: Record<string, any>,
+  removed?: string[],
 ): Promise<void> {
   if (!projectPath) return;
+  const next = withoutTopLevelCopies(
+    await loadProjectVariables(projectPath),
+    [...Object.keys(modified || {}), ...(removed || [])],
+  );
+  if (!next) return;
   try {
-    const dir = path.join(projectPath, ".voiden");
-    await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
-      path.join(dir, ".process.env.json"),
+      path.join(projectPath, ".voiden", ".process.env.json"),
       JSON.stringify(next, null, 2),
       "utf-8",
     );
@@ -640,10 +648,7 @@ export default function createVoidenScriptingMainPlugin(
                   const lines = stdout.split(/\r?\n/).filter((l) => l.trim());
                   const result = JSON.parse(lines[lines.length - 1] || stdout) as ScriptResult;
                   result.exitCode = result.success === false && exitCode === 0 ? 1 : exitCode;
-                  if (hasVarChanges(result.modifiedVariables, result.removedVariables)) {
-                    const current = await loadProjectVariables(projectPath);
-                    await persistProjectVariables(projectPath, applyVarChanges(current, result.modifiedVariables, result.removedVariables));
-                  }
+                  await removeTopLevelCopies(projectPath, result.modifiedVariables, result.removedVariables);
                   resolve(result);
                 } catch {
                   resolve({
@@ -765,10 +770,7 @@ export default function createVoidenScriptingMainPlugin(
                 const lines = stdout.split(/\r?\n/).filter((l) => l.trim());
                 const result = JSON.parse(lines[lines.length - 1] || stdout) as ScriptResult;
                 result.exitCode = result.success === false && exitCode === 0 ? 1 : exitCode;
-                if (hasVarChanges(result.modifiedVariables, result.removedVariables)) {
-                  const current = await loadProjectVariables(projectPath);
-                  await persistProjectVariables(projectPath, applyVarChanges(current, result.modifiedVariables, result.removedVariables));
-                }
+                await removeTopLevelCopies(projectPath, result.modifiedVariables, result.removedVariables);
                 resolve(result);
               } catch {
                 resolve({
@@ -927,10 +929,7 @@ export default function createVoidenScriptingMainPlugin(
                   }
                 : undefined;
 
-              if (hasVarChanges(modifiedVariables, removedVariables)) {
-                const current = await loadProjectVariables(projectPath);
-                await persistProjectVariables(projectPath, applyVarChanges(current, modifiedVariables, removedVariables));
-              }
+              await removeTopLevelCopies(projectPath, modifiedVariables, removedVariables);
 
               cleanup();
               resolve({
