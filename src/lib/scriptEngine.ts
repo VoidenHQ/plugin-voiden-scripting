@@ -9,10 +9,11 @@
  * access is always synchronous inside scripts.
  */
 
-import type { VdApi, ScriptLog, ScriptExecutionResult, ScriptLanguage, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types';
+import type { VdApi, VdIteration, ScriptLog, ScriptExecutionResult, ScriptLanguage, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types';
 import { hasVarChanges } from './varOps';
 import { attachHeaderRemove, headerRemoveSource } from './headerOps';
 import { createCookiesApi, prepareScriptCookies, resolveCookieUrl, type ScriptCookie, type ScriptCookieOp } from './cookies';
+import { iterationColumnKey } from './iteration';
 
 const SCRIPT_TIMEOUT_MS = 10_000;
 const SCRIPT_MAX_TIMEOUT_MS = 600_000;
@@ -236,6 +237,12 @@ export const workerSource = `
       _envData = data.envData || {};
       _variablesData = Object.assign({}, data.variablesData || {});
       _cookies = data.cookies || [];
+      var _iteration;
+      if (data.iteration) {
+        _iteration = Object.assign({}, data.iteration);
+        _iteration.data = Object.freeze(Object.assign({}, data.iteration.data));
+        Object.freeze(_iteration);
+      }
       const scriptBody = data.script;
 
       const voiden = {
@@ -243,6 +250,7 @@ export const workerSource = `
         response: responseState,
         env: { get: function(key) { return _envData[key]; } },
         cookies: _cookiesApi,
+        iteration: _iteration,
         variables: {
           get: function(key) { return _variablesData[key]; },
           set: function(key, value) {
@@ -435,7 +443,7 @@ process.stdin.on('end', function() {
   });
 
   _armScriptTimer();
-  _worker.postMessage({ type: 'start', script: _input.scriptBody, request: _input.request || {}, response: _input.response || null, envData: _envData, variablesData: _variablesData, cookies: _input.cookies || [] });
+  _worker.postMessage({ type: 'start', script: _input.scriptBody, request: _input.request || {}, response: _input.response || null, envData: _envData, variablesData: _variablesData, cookies: _input.cookies || [], iteration: _input.iteration || undefined });
 });
 `;
 
@@ -448,7 +456,7 @@ import sys, json
 import traceback
 
 def main():
-    input_data = json.loads(sys.stdin.read())
+    input_data = json.loads(sys.stdin.buffer.read().decode("utf-8"))  # Windows defaults to a legacy code page
 
     script_body = input_data["scriptBody"]
 
@@ -582,6 +590,21 @@ def main():
     class _Env:
         def get(self, key): return env_data.get(key)
 
+    def _read_only(self, *args, **kwargs):
+        raise TypeError("voiden.iteration is read-only")
+
+    class _RowData(dict):
+        # A dict (so json.dumps and ** work) that refuses changes.
+        __setitem__ = __delitem__ = update = pop = popitem = clear = setdefault = __ior__ = _read_only
+
+    class _Iteration:
+        # The current data row of a data-driven run; voiden.iteration is None otherwise.
+        __slots__ = ("index", "total", "name", "data")
+        def __init__(self, raw):
+            for key, value in (("index", raw.get("index")), ("total", raw.get("total")), ("name", raw.get("name")), ("data", _RowData(raw.get("data") or {}))):
+                object.__setattr__(self, key, value)
+        __setattr__ = __delattr__ = _read_only
+
     class _Cookies:
         def __init__(self):
             self._items = list(input_data.get("cookies") or [])
@@ -621,6 +644,7 @@ def main():
             self.env = _Env()
             self.variables = _Variables()
             self.cookies = _Cookies()
+            self.iteration = _Iteration(input_data["iteration"]) if input_data.get("iteration") else None
 
         def log(self, *args):
             level = "log"
@@ -787,8 +811,19 @@ export function buildBashScript(params: {
   userScriptFile: string;
   cookies?: ScriptCookie[];
   cookieFile?: string;
+  /** The current data row, read as voiden.iteration.* */
+  iteration?: VdIteration;
 }): string {
   const { cookies = [], cookieFile = '/dev/null', request, response, envVars, variables, logFile, varFile, assertFile, cancelFile, reqFile, respFile, userScriptFile } = params;
+
+  const iterationLines = params.iteration
+    ? [
+        `export VOIDEN_ITERATION_INDEX=${shSingleQuote(String(params.iteration.index))}`,
+        `export VOIDEN_ITERATION_TOTAL=${shSingleQuote(String(params.iteration.total))}`,
+        `export VOIDEN_ITERATION_NAME=${shSingleQuote(params.iteration.name ?? '')}`,
+        ...Object.entries(params.iteration.data).map(([k, v]) => `_VD_ITER_${iterationColumnKey(k)}=${shSingleQuote(String(v))}`),
+      ].join('\n')
+    : '# (not a data run)';
 
   const envLines = Object.entries(envVars)
     .map(([k, v]) => `_VD_ENV_${k.replace(/[^A-Za-z0-9_]/g, '_')}=${shSingleQuote(String(v))}`)
@@ -894,6 +929,10 @@ export function buildBashScript(params: {
     '# voiden.* dot-notation aliases (same API as JS / Python)',
     'voiden.log() { voiden_log "$@"; }',
     'voiden.env.get() { voiden_env_get "$@"; }',
+    'voiden.iteration.index() { printf "%s" "$VOIDEN_ITERATION_INDEX"; }',
+    'voiden.iteration.total() { printf "%s" "$VOIDEN_ITERATION_TOTAL"; }',
+    'voiden.iteration.name()  { printf "%s" "$VOIDEN_ITERATION_NAME"; }',
+    'voiden.iteration.get()   { local _h _k; _h="$(printf "%s" "$1" | od -An -v -tx1 | tr -d " \\n")"; _k="_VD_ITER_${_h}"; printf "%s" "${!_k}"; }',
     'voiden.variables.get() { voiden_variables_get "$@"; }',
     'voiden.variables.set() { voiden_variables_set "$@"; }',
     'voiden.variables.unset() { voiden_variables_unset "$@"; }',
@@ -976,6 +1015,9 @@ export function buildBashScript(params: {
     '  esac',
     '  printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "$(_vd_b64 "$_passed")" "$(_vd_b64 "$_actual")" "$(_vd_b64 "$_op")" "$(_vd_b64 "$_expected")" "$(_vd_b64 "$_msg")" >> "$_VD_ASSERT_FILE"',
     '}',
+    '',
+    '# The current data row (data-driven runs)',
+    iterationLines,
     '',
     '# Pre-loaded env vars',
     envLines,

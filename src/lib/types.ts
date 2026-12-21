@@ -93,11 +93,28 @@ export interface VdCookies {
   clear: (name?: string, domain?: string) => void;
 }
 
+/**
+ * The data row a script runs for in a data-driven run (`voiden-runner run --data`, or a file's
+ * `data` block), as `voiden.iteration`. Absent (`undefined`, `None`) when the run has no data.
+ */
+export interface VdIteration {
+  /** The row's position, counting from 1. */
+  index: number;
+  /** How many rows the run has. */
+  total: number;
+  /** The row's label (its `name` or `__name__` column), when it has one. */
+  name?: string;
+  /** Column → value for this row, the same values `{{data.<column>}}` reads. Always strings. */
+  data: Record<string, string>;
+}
+
 export interface VdApi {
   cookies?: VdCookies;
   request: VdRequest;
   response?: VdResponse;
   env: VdEnv;
+  /** The current data row, in a data-driven run. `undefined` otherwise. */
+  iteration?: VdIteration;
   variables: VdVariables;
   log: (levelOrMessage: any, ...args: any[]) => void;
   assert?: (actual: any, operator: string, expectedValue: any, message?: string) => void;

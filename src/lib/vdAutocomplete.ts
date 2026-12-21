@@ -64,6 +64,14 @@ const VD_COMPLETIONS: VdCompletion[] = [
   { path: 'cookies.set',   type: 'method',  detail: 'name, value, options?',      info: 'Store a cookie for the request host. Usage: voiden.cookies.set("session", "abc")', boost: 85 },
   { path: 'cookies.clear', type: 'method',  detail: 'name?, domain?',             info: 'Remove cookies; with no arguments, all of them. Usage: voiden.cookies.clear("session")', boost: 84 },
 
+  // ── voiden.iteration.* ────────────────────────────────────
+  { path: 'iteration',       type: 'keyword',  detail: 'object | undefined', info: 'The current data row in a data-driven run (voiden-runner run --data). undefined / None / empty when the run has no data file', boost: 95 },
+  { path: 'iteration.index', type: 'property', detail: 'number',             info: 'The row\'s position, counting from 1. Usage: voiden.iteration.index', boost: 85 },
+  { path: 'iteration.total', type: 'property', detail: 'number',             info: 'How many rows the run has. Usage: voiden.iteration.total', boost: 84 },
+  { path: 'iteration.name',  type: 'property', detail: 'string | undefined', info: 'The row\'s name or __name__ column, when it has one. Usage: voiden.iteration.name', boost: 83 },
+  { path: 'iteration.data',  type: 'property', detail: 'object',             info: 'The row\'s values by column, as strings. Usage: voiden.iteration.data.username (JS) or voiden.iteration.data["username"] (Python)', boost: 82 },
+  { path: 'iteration.get',   type: 'method',   detail: 'column → string',    info: 'Shell only: read a column of the current row. Usage: voiden.iteration.get username', boost: 81 },
+
   // ── voiden.variables.* ────────────────────────────────────
   { path: 'variables.get', type: 'method', detail: 'key: string → any', info: 'Get a runtime variable. Usage: voiden.variables.get("token")', boost: 88 },
   { path: 'variables.set', type: 'method', detail: 'key: string, value: any', info: 'Set a runtime variable. Usage: voiden.variables.set("token", value)', boost: 87 },
@@ -80,6 +88,9 @@ interface VdShellEnvCompletion {
 }
 
 const VD_SHELL_ENV_COMPLETIONS: VdShellEnvCompletion[] = [
+  { name: 'ITERATION_INDEX',      detail: 'number', info: 'Current data row, counting from 1 (empty outside a data run)' },
+  { name: 'ITERATION_TOTAL',      detail: 'number', info: 'How many data rows the run has (empty outside a data run)' },
+  { name: 'ITERATION_NAME',       detail: 'string', info: 'Current data row\'s name (empty when it has none)' },
   { name: 'REQUEST_URL',          detail: 'string', info: 'Request URL (read/write via: export VOIDEN_REQUEST_URL="...")' },
   { name: 'REQUEST_METHOD',       detail: 'string', info: 'HTTP method (read/write via: export VOIDEN_REQUEST_METHOD="...")' },
   { name: 'REQUEST_BODY',         detail: 'string', info: 'Request body (read/write via: export VOIDEN_REQUEST_BODY="...")' },

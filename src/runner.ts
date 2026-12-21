@@ -267,6 +267,8 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
           meta._cliVarsRef = (ctx.editor as any).__cliVars ?? {}
           // runner.ts injects the CLI sub-request executor via editor.__cliSendRequest
           meta._cliSendRequest = (ctx.editor as any).__cliSendRequest
+          // The current data row (run --data), read by scripts as voiden.iteration.
+          meta._cliIteration = (ctx.editor as any).__cliIteration
         },
         5,
       )
@@ -300,7 +302,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
             variables,
             false,
             meta._cliSendRequest,
-            undefined,
+            { iteration: meta._cliIteration },
             cookiesFor(jar, cookieUrl),
           )
           applyCookies(jar, result, cookieUrl)
@@ -359,7 +361,7 @@ const createVoidenScriptingRunner: RunnerFactory = (context: RunnerContext) => {
             variables,
             false,
             meta._cliSendRequest,
-            undefined,
+            { iteration: meta._cliIteration },
             cookiesFor(jar, cookieUrl),
           )
           applyCookies(jar, result, cookieUrl)

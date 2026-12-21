@@ -25,7 +25,8 @@ import { writeWrapperFile } from './wrapperFile.js'
 import { replayVarRows } from './varOps.js'
 import { attachHeaderRemove, applyHeaderRemoveOps, parseRemovedHeaderNames } from './headerOps.js'
 import { createCookiesApi, type ScriptCookie, type ScriptCookieOp } from './cookies.js'
-import type { ScriptExecutionResult, ScriptLog, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types.js'
+import type { ScriptExecutionResult, ScriptLog, VdIteration, VdResponse, VdSendRequestCallback, VdSendRequestOptions } from './types.js'
+import { normalizeIteration } from './iteration.js'
 
 export type HeadlessScriptLanguage = 'javascript' | 'python' | 'shell'
 
@@ -44,6 +45,8 @@ export interface HeadlessScriptOptions {
   timeoutMs?: number
   /** Override maximum cap timeout in milliseconds (defaults to `600000`). */
   maxTimeoutMs?: number
+  /** The current data row of a data-driven run, read by scripts as `voiden.iteration`. */
+  iteration?: VdIteration
 }
 
 const TIMEOUT_MS = 10_000
@@ -298,6 +301,13 @@ function parseSubprocessResult(
   }
 }
 
+/** The row is read-only for a script: editing it would change nothing the next request sees. */
+function freezeIteration(it: VdIteration | undefined): VdIteration | undefined {
+  if (!it) return undefined
+  Object.freeze(it.data)
+  return Object.freeze(it)
+}
+
 // ── JavaScript — in-process AsyncFunction ────────────────────────────────────
 
 async function executeJs(
@@ -379,6 +389,7 @@ async function executeJs(
       get: (key: string) => envVars[key],
     },
     cookies: createCookiesApi(cookies, cookieOps),
+    iteration: freezeIteration(normalizeIteration(options?.iteration)),
     variables: {
       get: (key: string) => localVars[key],
       set: (key: string, value: any) => {
@@ -589,6 +600,7 @@ async function executeNodeWorker(
     response: response ?? null,
     envVars,
     variables,
+    iteration: normalizeIteration(options?.iteration) ?? null,
     ...(rpcServer ? { rpcUrl: rpcServer.url, rpcToken: rpcServer.token } : {}),
     scriptTimeoutMs,
     maxTimeoutMs,
@@ -617,6 +629,7 @@ async function executePython(
   envVars: Record<string, string>,
   variables: Record<string, any>,
   cookies: ScriptCookie[],
+  iteration?: VdIteration,
 ): Promise<ScriptExecutionResult> {
   const python = await getPythonBin()
   if (!python) {
@@ -635,6 +648,7 @@ async function executePython(
     response: response ?? null,
     envVars,
     variables,
+    iteration: normalizeIteration(iteration) ?? null,
   })
   const searchPath = await getResolvedSearchPath()
   const { stdout, stderr, code } = await runSubprocess(python, ['-c', pythonWrapperSource], payload, searchPath).promise
@@ -650,6 +664,7 @@ async function executeShell(
   envVars: Record<string, string>,
   variables: Record<string, any>,
   cookies: ScriptCookie[],
+  iteration?: VdIteration,
 ): Promise<ScriptExecutionResult> {
   const uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
   const dir = join(tmpdir(), `voiden-runner-${uid}`)
@@ -674,6 +689,7 @@ async function executeShell(
     logFile, varFile, assertFile, cancelFile, reqFile, respFile,
     userScriptFile: scriptFile,
     cookies, cookieFile,
+    iteration: normalizeIteration(iteration),
   })
   writeFileSync(wrapperFile, bashScript, 'utf-8')
 
@@ -832,8 +848,8 @@ export async function executeHeadlessScript(
   options?: HeadlessScriptOptions,
   cookies: ScriptCookie[] = [],
 ): Promise<ScriptExecutionResult> {
-  if (language === 'python') return executePython(scriptBody, request, response, envVars, variables, cookies)
-  if (language === 'shell')  return executeShell(scriptBody, request, response, envVars, variables, cookies)
+  if (language === 'python') return executePython(scriptBody, request, response, envVars, variables, cookies, options?.iteration)
+  if (language === 'shell')  return executeShell(scriptBody, request, response, envVars, variables, cookies, options?.iteration)
   if (useWorker)             return executeNodeWorker(scriptBody, request, response, envVars, variables, sendRequest, options, cookies)
   return executeJs(scriptBody, request, response, envVars, variables, sendRequest, options, cookies)
 }
