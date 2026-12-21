@@ -304,6 +304,7 @@ voiden.cancel
 | Call | Description |
 |------|-------------|
 | `voiden.env.get(key)` | Get value from active environment |
+| `voiden.iteration` | The current data row in a data-driven run (`voiden-runner run --data`, or a file with a `data` block): `{ index, total, name, data }`, read-only. `undefined` when the run has no data file, so check it first. `index` counts from 1, `name` is the row's `name`/`__name__` column, `data` holds the row's values as strings (the same as `{{data.<column>}}`). Not set in the desktop app. Example: `voiden.request.url += "?u=" + voiden.iteration.data.username` |
 | `voiden.variables.get(key)` | Get runtime variable (synchronous) |
 | `voiden.variables.unset(key)` | Remove a runtime variable (also deleted from `.voiden/.process.env.json`). No-op if absent |
 | `voiden.variables.clear()` | Remove **all** runtime variables. Environment files are not touched |
@@ -426,6 +427,16 @@ voiden.cancel()
 
 To use a value set by `voiden.variables.set()` outside a script (a header, URL, body field, etc.), reference `{{process.KEY}}`, not `{{KEY}}` — see "Using a voiden.variables.set() Value Outside a Script" near the top of this file.
 
+#### voiden.iteration (data-driven runs)
+
+```python
+voiden.iteration              # None when the run has no data file
+voiden.iteration.index        # int, counting from 1 (read-only)
+voiden.iteration.total        # int
+voiden.iteration.name         # str or None
+voiden.iteration.data         # dict of the row's values, all str
+```
+
 ### Python Patterns
 
 ```python
@@ -514,6 +525,17 @@ Underscore aliases also work: `voiden_env_get "KEY"`, `voiden_variables_get "KEY
 | `voiden.log "warn" "message"` | Log at level: `log` `info` `debug` `warn` `error` |
 | `voiden.assert VALUE OP EXPECTED "msg"` | Record assertion |
 | `voiden.cancel` | Cancel the pending request |
+
+#### voiden.iteration (data-driven runs)
+
+| Call | Returns |
+|------|---------|
+| `voiden.iteration.index` | Row number, counting from 1 (empty outside a data run) |
+| `voiden.iteration.total` | How many rows the run has |
+| `voiden.iteration.name` | The row's `name`/`__name__` column (empty if none) |
+| `voiden.iteration.get col` | The row's value for column `col` (empty if none) |
+
+`$VOIDEN_ITERATION_INDEX`, `$VOIDEN_ITERATION_TOTAL` and `$VOIDEN_ITERATION_NAME` hold the same values.
 
 ### Shell Patterns
 

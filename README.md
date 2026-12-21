@@ -205,6 +205,43 @@ fi
 |---|---|
 | `voiden.env.get(key)` | Read a value from the active environment file |
 
+### `voiden.iteration`
+
+The data row the script runs for, in a data-driven run: `voiden-runner run --data users.csv`, or a file with a `data` block. Available in pre-request and post-response scripts, read-only. When the run has no data file it is `undefined` in JavaScript, `None` in Python and empty in shell, so check it before using it in a script that also runs without data.
+
+| Field | Type | Description |
+|---|---|---|
+| `voiden.iteration.index` | number | The row's position, counting from 1 |
+| `voiden.iteration.total` | number | How many rows the run has |
+| `voiden.iteration.name` | string | The row's `name` (or `__name__`) column. `undefined` / `None` when the row has none |
+| `voiden.iteration.data` | object | The row's values by column, always strings: the same values `{{data.<column>}}` reads |
+
+```javascript
+if (voiden.iteration) {
+  voiden.log(`row ${voiden.iteration.index} of ${voiden.iteration.total}: ${voiden.iteration.name}`);
+  voiden.request.url += "?user=" + encodeURIComponent(voiden.iteration.data.username);
+}
+```
+
+```python
+if voiden.iteration:
+    voiden.log(f"row {voiden.iteration.index} of {voiden.iteration.total}: {voiden.iteration.name}")
+    voiden.request.url += "?user=" + voiden.iteration.data["username"]
+```
+
+In shell the fields are functions, and `voiden.iteration.get` reads a column (empty if the row has none). The same values are in `$VOIDEN_ITERATION_INDEX`, `$VOIDEN_ITERATION_TOTAL` and `$VOIDEN_ITERATION_NAME`.
+
+```bash
+voiden.log "row $(voiden.iteration.index) of $(voiden.iteration.total): $(voiden.iteration.name)"
+voiden.request.url "$(voiden.request.url)?user=$(voiden.iteration.get username)"
+```
+
+Notes:
+
+- It is available when the run comes from `voiden-runner` or the `voiden` CLI. In the desktop app it is empty.
+- Requests sent from a script with `voiden.sendRequest()` do not get the row's `{{data.<column>}}` values; build their URL or body from `voiden.iteration.data` instead.
+- Changing `voiden.iteration` has no effect on the run. To change the request, set `voiden.request.*`.
+
 ### `voiden.variables`
 
 | Method | Description |
@@ -266,6 +303,8 @@ voiden.cancel     // Shell
 | Set URL | `voiden.request.url = "..."` | `voiden.request.url = "..."` | `voiden.request.url "..."` |
 | Get URL | `voiden.request.url` | `voiden.request.url` | `$(voiden.request.url)` |
 | Get env | `voiden.env.get("KEY")` | `voiden.env.get("KEY")` | `$(voiden.env.get "KEY")` |
+| Row number (data run) | `voiden.iteration.index` | `voiden.iteration.index` | `$(voiden.iteration.index)` |
+| Row value (data run) | `voiden.iteration.data.col` | `voiden.iteration.data["col"]` | `$(voiden.iteration.get col)` |
 | Get variable | `voiden.variables.get("k")` | `voiden.variables.get("k")` | `$(voiden.variables.get "k")` |
 | Set variable | `voiden.variables.set("k", v)` | `voiden.variables.set("k", v)` | `voiden.variables.set "k" "v"` |
 | Remove variable | `voiden.variables.unset("k")` | `voiden.variables.unset("k")` | `voiden.variables.unset "k"` |
