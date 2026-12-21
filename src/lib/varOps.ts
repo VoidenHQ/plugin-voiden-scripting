@@ -57,20 +57,19 @@ export function storedVariables(stored: Record<string, any>): Record<string, any
   return flat;
 }
 
-/** Apply a script's changes to a stored variable map. Returns a new object. */
-export function applyVarChanges(
-  current: Record<string, any>,
-  modified?: Record<string, any>,
-  removed?: string[],
-): Record<string, any> {
-  const next = { ...current, ...(modified || {}) };
-  const scoped = isScopedVariablesFile(current);
-  for (const key of removed || []) {
-    // `unset("dev")` must not drop the whole "dev" environment.
-    if (scoped && isPlainObject(current[key])) continue;
-    delete next[key];
-  }
-  return next;
+/**
+ * Earlier versions also wrote script variables at the top level of the scoped file, next
+ * to the environments. Returns the file without those copies of `keys`, or null when there
+ * is nothing to remove. A flat file is left alone: there the top level is the real storage.
+ */
+export function withoutTopLevelCopies(
+  stored: Record<string, any>,
+  keys: string[],
+): Record<string, any> | null {
+  if (!isScopedVariablesFile(stored)) return null;
+  const stale = keys.filter((key) => key in stored && !isPlainObject(stored[key]));
+  if (!stale.length) return null;
+  return Object.fromEntries(Object.entries(stored).filter(([key]) => !stale.includes(key)));
 }
 
 export function hasVarChanges(modified?: Record<string, any>, removed?: string[]): boolean {

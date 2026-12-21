@@ -21,7 +21,7 @@ async function load(name) {
 }
 
 const { executeHeadlessScript } = await load("headlessScriptEngine");
-const { replayVarRows, applyVarChanges, storedVariables, isScopedVariablesFile } = await load("varOps");
+const { replayVarRows, withoutTopLevelCopies, storedVariables, isScopedVariablesFile } = await load("varOps");
 const { attachHeaderRemove, applyHeaderRemoveOps } = await load("headerOps");
 
 const runtimes = [
@@ -267,10 +267,14 @@ test("replayVarRows keeps the order of set / unset / clear", () => {
   assert.deepEqual(sorted(removed), ["a", "b", "old"]);
 });
 
-test("applyVarChanges removes keys without touching the input", () => {
-  const current = { a: "1", b: "2" };
-  assert.deepEqual(applyVarChanges(current, { c: "3" }, ["a"]), { b: "2", c: "3" });
-  assert.deepEqual(current, { a: "1", b: "2" });
+test("withoutTopLevelCopies drops only the changed keys next to the scopes", () => {
+  const stored = { __global__: { a: "1" }, a: "1", b: "2" };
+  assert.deepEqual(withoutTopLevelCopies(stored, ["a", "missing"]), { __global__: { a: "1" }, b: "2" });
+  assert.deepEqual(stored, { __global__: { a: "1" }, a: "1", b: "2" });
+  assert.equal(withoutTopLevelCopies(stored, ["missing"]), null);
+  assert.equal(withoutTopLevelCopies({}, ["a"]), null);
+  // the old flat format keeps its variables at the top level
+  assert.equal(withoutTopLevelCopies({ a: "1", b: "2" }, ["a"]), null);
 });
 
 test("a sub-request sent after unset does not see the removed variable", async () => {
@@ -314,7 +318,7 @@ test("clear never removes the scope names of a scoped variables file", () => {
   const { modified, removed } = replayVarRows([["", "", "clear"]], known);
   assert.deepEqual(modified, {});
   assert.deepEqual(sorted(removed), ["g1", "g2", "legacy"]);
-  const next = applyVarChanges(scopedFile(), modified, removed);
+  const next = withoutTopLevelCopies(scopedFile(), removed);
   assert.deepEqual(next.dev, { d1: "3" });
   assert.deepEqual(next.staging, { s1: "4" });
   assert.ok("__global__" in next);
@@ -322,7 +326,7 @@ test("clear never removes the scope names of a scoped variables file", () => {
 });
 
 test("unset of a scope name does not drop that environment", () => {
-  const next = applyVarChanges(scopedFile(), {}, ["dev", "__global__", "legacy"]);
+  const next = withoutTopLevelCopies(scopedFile(), ["dev", "__global__", "legacy"]);
   assert.deepEqual(next.dev, { d1: "3" });
   assert.deepEqual(next.__global__, { g1: "1", g2: "2" });
   assert.equal("legacy" in next, false);
